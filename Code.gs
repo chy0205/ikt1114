@@ -975,7 +975,7 @@ function resetLookupPasswordSelected(){
  */
 const REGIONAL_VIEW_MARKER='BY2027_SINGLE_DISTRICT_V1';
 const REGIONAL_SUMMARY_HEADERS=['國別','單位','區域','個人渡眾人數','家堂渡眾人數','公堂渡眾人數',
-  '個人成全進階班－禮行（筆）','個人成全進階班－義理（筆）','個人成全進階班－仁德（筆）',
+  '個人成全進階班－禮行達標班員（人）','個人成全進階班－義理達標班員（人）','個人成全進階班－仁德達標班員（人）',
   '公堂進階班－禮行（人）','公堂進階班－義理（人）','公堂進階班－仁德（人）',
   '成全安堂完成筆數','有效回報總筆數'];
 const REGIONAL_DETAIL_HEADERS=['回報編號','送出時間','回報類別','國別','單位','區域','目前狀態','人數／達標數','進階班類別','上課次數','日期','引師姓名','回報人姓名','佛堂／公堂堂號','壇主姓名','成全者姓名','班員姓名','照片張數'];
@@ -1681,8 +1681,13 @@ function adminResetTestDataPrompt(){
  * 不刪除或改寫六類原始回報、照片、索引與修改申請。
  */
 const CLASS_LEVELS=['禮行','義理','仁德'];
-const SETTLEMENT_REGION_HEADERS=['區域','個人渡眾人數','家堂渡眾人數','公堂渡眾人數',
+// 前一版個人班以回報「筆」數計分；首次套用新人數統計時先備份舊結算表。
+const PREVIOUS_V6_REGION_HEADERS=['區域','個人渡眾人數','家堂渡眾人數','公堂渡眾人數',
   '個人成全進階班－禮行（筆）','個人成全進階班－義理（筆）','個人成全進階班－仁德（筆）',
+  '公堂進階班－禮行（人）','公堂進階班－義理（人）','公堂進階班－仁德（人）',
+  '成全安堂完成筆數','有效回報筆數','待審核申請筆數','結算時間'];
+const SETTLEMENT_REGION_HEADERS=['區域','個人渡眾人數','家堂渡眾人數','公堂渡眾人數',
+  '個人成全進階班－禮行達標班員（人）','個人成全進階班－義理達標班員（人）','個人成全進階班－仁德達標班員（人）',
   '公堂進階班－禮行（人）','公堂進階班－義理（人）','公堂進階班－仁德（人）',
   '成全安堂完成筆數','有效回報筆數','待審核申請筆數','結算時間'];
 const SETTLEMENT_PERSON_HEADERS=['區域','姓名','個人渡眾','家壇渡眾',
@@ -1772,14 +1777,13 @@ function settlementRows_(){
       else if(type==='publicClass')area[7+levelIndex]+=score;
       // Cleaning records count as effective reports, not a separate score column.
       area[11]++;
-      if(['personal','family','personalClass','temple'].includes(type)){
-        const name=String(obj[type==='personal'?'guide':type==='family'||type==='temple'?'host':'mentor']||'').trim();
+      if(['personal','family','temple'].includes(type)){
+        const name=String(obj[type==='personal'?'guide':'host']||'').trim();
         if(name){
           const key=JSON.stringify([u,d,name]);
           if(!people[key])people[key]=[d,name,0,0,0,0,0,0];
-          const metric=type==='personal'?2:type==='family'?3:
-            type==='personalClass'?4+levelIndex:7;
-          if(type!=='personalClass')people[key][metric]+=score;
+          const metric=type==='personal'?2:type==='family'?3:7;
+          people[key][metric]+=score;
         }
       }
       if(type==='public'||type==='publicClass'){
@@ -1866,7 +1870,7 @@ function settlementSchema_(ss,title,expected){
     got.slice(headers.length).every(x=>String(x||'')==='');
   if(matches(expected))return {sheet:sh,upgrade:false};
   const legacy=title==='區域成績結算'?
-    [PREVIOUS_V4_REGION_HEADERS,PREVIOUS_V2_REGION_HEADERS,PREVIOUS_REGION_HEADERS]:
+    [PREVIOUS_V6_REGION_HEADERS,PREVIOUS_V4_REGION_HEADERS,PREVIOUS_V2_REGION_HEADERS,PREVIOUS_REGION_HEADERS]:
     title==='個人成績結算'?
     [PREVIOUS_V4_PERSON_HEADERS,PREVIOUS_V3_PERSON_HEADERS,PREVIOUS_V2_PERSON_HEADERS,PREVIOUS_PERSON_HEADERS]:
     title==='公堂成績結算'?[PREVIOUS_V5_PUBLIC_HEADERS,PREVIOUS_V4_PUBLIC_HEADERS]:
