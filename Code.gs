@@ -1773,7 +1773,16 @@ function settlementRows_(){
         throw new Error('進階班類別不是禮行、義理或仁德，停止結算：'+id);
       const regionCol={personal:1,family:2,public:3,temple:10}[type];
       if(regionCol)area[regionCol]+=score;
-      else if(type==='personalClass')personalClassEntries.push({id,obj});
+      else if(type==='personalClass'){
+        personalClassEntries.push({id,obj});
+        // 未達標的成全者仍應列在「個人成績結算」，三班別先顯示 0。
+        // 只有班員完成不同堂次後，才在下方達標統計增加人數。
+        const mentor=String(obj.mentor||'').trim();
+        if(mentor){
+          const personKey=JSON.stringify([u,d,mentor]);
+          if(!people[personKey])people[personKey]=[d,mentor,0,0,0,0,0,0];
+        }
+      }
       else if(type==='publicClass')area[7+levelIndex]+=score;
       // Cleaning records count as effective reports, not a separate score column.
       area[11]++;
