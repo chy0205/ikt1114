@@ -2178,7 +2178,14 @@ const AWARD_CLEAN_CHECK_HEADERS=['區域','佛堂堂號','農曆年月','有效�
 // 例如 2027-1、2027/1 → 2027-01；2027-閏6 → 2027-閏06。
 // 新回報表單仍依 validateCleanPeriod_ 要求正式標準格式。
 function normalizeLegacyLunarMonth_(value){
-  const raw=String(value===null||value===undefined?'':value).trim();
+  // Google Sheets might auto-convert a typed YYYY-M lunar label into a
+  // Gregorian Date cell. Interpret only its displayed year/month; do not
+  // derive an actual lunar calendar date from the Gregorian value.
+  const raw=value instanceof Date
+    ?(Number.isFinite(value.getTime())
+      ?Utilities.formatDate(value,'Asia/Taipei','yyyy-MM')
+      :'')
+    :String(value===null||value===undefined?'':value).trim();
   const match=/^(20\d{2})[-\/](閏)?(\d{1,2})$/.exec(raw);
   if(!match)throw new Error('農曆年月格式不正確（原始資料：'+raw.slice(0,30)+'）；請管理員核對');
   const month=Number(match[3]);
