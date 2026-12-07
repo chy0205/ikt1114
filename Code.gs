@@ -2174,9 +2174,21 @@ const AWARD_CLASS_HEADERS=['回報編號','區域','成全者','班員','班別'
 const AWARD_CLEAN_HEADERS=['回報編號','國別','單位','區域','佛堂堂號','農曆年月','農曆日','實際整理日期','回報人'];
 const PREVIOUS_AWARD_CLEAN_CHECK_HEADERS=['區域','佛堂堂號','農曆年月','初一有效回報','十五有效回報','完整回報月份','核對狀態'];
 const AWARD_CLEAN_CHECK_HEADERS=['區域','佛堂堂號','農曆年月','有效回報筆數','不同整理日期數','當月完成','核對狀態'];
+// 舊回報容錯僅在「建立領獎整潔索引」時使用；不修改原始分頁，也不推算真正農曆日期。
+// 例如 2027-1、2027/1 → 2027-01；2027-閏6 → 2027-閏06。
+// 新回報表單仍依 validateCleanPeriod_ 要求正式標準格式。
+function normalizeLegacyLunarMonth_(value){
+  const raw=String(value===null||value===undefined?'':value).trim();
+  const match=/^(20\d{2})[-\/](閏)?(\d{1,2})$/.exec(raw);
+  if(!match)throw new Error('農曆年月格式不正確（原始資料：'+raw.slice(0,30)+'）；請管理員核對');
+  const month=Number(match[3]);
+  if(month<1||month>12)throw new Error('農曆月份必須為1至12（原始資料：'+raw.slice(0,30)+'）');
+  return match[1]+'-'+(match[2]?'閏':'')+String(month).padStart(2,'0');
+}
 function awardCleanSet_(id,obj,records){
-  validateCleanPeriod_(obj);
-  const row=[id,...['country','unit','district','temple','lunarMonth','lunarDay','eventDate','reporterName'].map(k=>String(obj[k]||'').trim())];
+  const cleaned=Object.assign({},obj,{lunarMonth:normalizeLegacyLunarMonth_(obj.lunarMonth)});
+  validateCleanPeriod_(cleaned);
+  const row=[id,...['country','unit','district','temple','lunarMonth','lunarDay','eventDate','reporterName'].map(k=>String(cleaned[k]||'').trim())];
   if(row.slice(1).some(x=>!x))throw new Error('莊嚴淨土回報缺少必要欄位：'+id);
   records[id]=row;
 }
