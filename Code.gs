@@ -75,6 +75,18 @@ function ensureSchema_(sh,type) {
  * 改名為累計人數，並在原照片欄之前插入「已完成堂次」。
  * 舊資料堂次留空，不自動判定已達標，也不更動原照片與回報編號。
  */
+function adminMigratePublicClassSessionsPrompt(){
+  requireAdmin_();
+  const ui=SpreadsheetApp.getUi();
+  const choice=ui.alert('公堂進階班欄位升級（先備份）',
+    '將替舊公堂進階班分頁備份，再新增「已完成堂次」欄。既有回報的堂次一律保留空白，不會自動認定達標。請在維護時段、停止回報並先自行備份整份試算表。確定繼續？',
+    ui.ButtonSet.YES_NO);
+  if(choice!==ui.Button.YES)return {ok:false,cancelled:true};
+  const result=migratePublicClassSessions();
+  ui.alert('欄位升級完成','已升級：'+(result.migrated.join('、')||'目前已是新版')+
+    '\n舊回報的堂次仍需人工核對，領獎累計請先備份並重建。',ui.ButtonSet.OK);
+  return result;
+}
 function migratePublicClassSessions(){
   requireAdmin_();
   const lock=LockService.getScriptLock();lock.waitLock(30000);
@@ -773,6 +785,7 @@ function onOpen(e){
     .addItem('審核修改／取消申請…','adminReviewPending')
     .addItem('成績、索引與照片健檢…','adminIntegrityCheckPrompt')
     .addItem('清空測試成績（正式啟用前）…','adminResetTestDataPrompt')
+    .addItem('公堂進階班新增堂次欄（先備份）…','adminMigratePublicClassSessionsPrompt')
     .addItem('將舊六張原始回報按年度歸檔…','adminMigrateRawByYearPrompt')
     .addItem('重新結算個人與區域成績…','adminRecalculateScoresPrompt')
     .addItem('領獎結算面板（按鈕）…','adminOpenAwardSettlementPanel')
