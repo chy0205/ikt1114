@@ -1988,7 +1988,8 @@ function settlementSchema_(ss,title,expected){
     [PREVIOUS_V4_PERSON_HEADERS,PREVIOUS_V3_PERSON_HEADERS,PREVIOUS_V2_PERSON_HEADERS,PREVIOUS_PERSON_HEADERS]:
     title==='公堂成績結算'?[PREVIOUS_V5_PUBLIC_HEADERS,PREVIOUS_V4_PUBLIC_HEADERS]:
     title==='公堂總成績結算'?[PREVIOUS_V5_HALL_HEADERS]:
-    title==='莊嚴淨土回報核對'?[PREVIOUS_AWARD_CLEAN_CHECK_HEADERS]:[];
+    title==='莊嚴淨土回報核對'?[PREVIOUS_AWARD_CLEAN_CHECK_HEADERS]:
+    title==='領獎上議題'?[PREVIOUS_AWARD_AGENDA_HEADERS]:[];
   if(legacy.some(headers=>matches(headers)))return {sheet:sh,upgrade:true};
   throw new Error('「'+title+'」表頭不符合目前或前一版結算格式，為保護資料停止更新');
 }
@@ -2031,7 +2032,8 @@ const AWARD_RULE_HEADERS=['獎項代碼','獎項名稱','對象','成績項目',
 const AWARD_CLAIM_HEADERS=['領獎識別碼','對象','區域','姓名／堂號','獎項代碼','獎項名稱','領獎時間','登記管理員','備註'];
 const AWARD_VIEW_HEADERS=['領獎識別碼','對象','姓名／堂號','來源區域','獎項代碼','獎項名稱','累計成績','達標門檻','領獎狀態','領獎時間','結算時間'];
 // 「白陽慈航 上議題.xlsx」與「頒獎.xlsx」範本的兩種呈現；不建立第二套領獎資格。
-const AWARD_AGENDA_HEADERS=['區域','姓名／堂號','獎項名稱'];
+const PREVIOUS_AWARD_AGENDA_HEADERS=['區域','姓名／堂號','獎項名稱'];
+const AWARD_AGENDA_HEADERS=['區域','姓名／堂號','獎項名稱','領獎狀態'];
 const AWARD_CEREMONY_HEADERS=['姓名／堂號','來源區域','獎項代碼','獎項名稱','累計成績','達標門檻','領獎狀態','領獎時間','結算時間'];
 const AWARD_AGENDA_NAMES_={
   PERSONAL_3:'白陽慈航獎－達渡眾3人',
@@ -2245,14 +2247,15 @@ function awardHallAreas_(ss){
   ]));
 }
 function awardDualExportRows_(awardRows,hallAreas){
-  // 兩份列印清單只列「待領獎」，避免歷史已領獎者再次被印上頒獎名單。
-  const pending=(awardRows||[]).filter(r=>String(r[8])==='待領獎');
+  // 全部符合資格及歷史已領獎項都顯示；是否真的領過以「領獎紀錄」為準。
+  // 兩份名單僅是同一資格清單的不同呈現，不會創造新的領獎權利。
+  const all=awardRows||[];
   const getArea=r=>String(r[3]||'').trim()||
     (String(r[1])==='公堂'?String((hallAreas||{})[String(r[2])]||''):'');
   return {
-    agenda:pending.map(r=>[getArea(r),r[2],
-      AWARD_AGENDA_NAMES_[String(r[4])]||String(r[5]||'')]),
-    ceremony:pending.map(r=>[r[2],getArea(r),r[4],r[5],r[6],r[7],r[8],r[9],r[10]])
+    agenda:all.map(r=>[getArea(r),r[2],
+      AWARD_AGENDA_NAMES_[String(r[4])]||String(r[5]||''),r[8]]),
+    ceremony:all.map(r=>[r[2],getArea(r),r[4],r[5],r[6],r[7],r[8],r[9],r[10]])
   };
 }
 
@@ -2277,6 +2280,8 @@ function awardEnsureProtected_(ss,title,headers,existing){
 function awardWrite_(ss,prepared){
   // Validate and assemble both outputs before any sheet is rewritten.
   const dual=awardDualExportRows_(prepared.rows,awardHallAreas_(ss));
+  // Existing 3-column agenda sheets are backed up before the status column is added.
+  if(prepared.agendaSchema.upgrade)backupSettlementBeforeUpgrade_(prepared.agendaSchema.sheet);
   // Preserve user-maintained rules; populate official PDF defaults only upon first creation.
   const shouldSeed=!prepared.ruleSheet||prepared.ruleSheet.getLastRow()<2;
   const rules=awardEnsureProtected_(ss,'獎項設定',AWARD_RULE_HEADERS,prepared.ruleSheet);
