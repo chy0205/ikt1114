@@ -9,7 +9,7 @@ const TYPES = {
   family: { sheet: '家堂渡眾', fields: ['country','unit','district','temple','host','eventDate','count'], photo: true, photoRequired: false },
   public: { sheet: '公堂渡眾', fields: ['country','unit','district','reporterName','temple','eventDate','count'], photo: true, photoRequired: false },
   personalClass: { sheet: '個人成全進階班', fields: ['country','unit','district','classType','mentor','student','eventDate','session'], photo: true },
-  publicClass: { sheet: '公堂進階班', fields: ['country','unit','district','reporterName','temple','classType','count'], photo: true },
+  publicClass: { sheet: '公堂進階班', fields: ['country','unit','district','reporterName','temple','classType','count','session'], photo: true },
   temple: { sheet: '成全安堂完成', fields: ['country','unit','district','mentor','host','eventDate'], photo: true },
   cleanTemple: { sheet: '莊嚴淨土', fields: ['country','unit','district','reporterName','temple','lunarMonth','lunarDay','eventDate'], photo: true },
 };
@@ -29,7 +29,7 @@ const TYPE_LABELS = {
   family: { temple: '佛堂堂號', eventDate: '辦道日期', count: '渡眾人數' },
   public: { temple: '公堂堂號', eventDate: '辦道日期', count: '渡眾人數' },
   personalClass: { eventDate: '上課日期' },
-  publicClass: { temple: '公堂堂號', count: '堂數達標之班員人數' },
+  publicClass: { temple: '公堂堂號', count: '累計已達標班員人數', session: '已完成堂次' },
   temple: { eventDate: '正式安堂日期' },
   cleanTemple: { temple: '佛堂堂號', eventDate: '實際整理日期' }
 };
@@ -69,6 +69,37 @@ function ensureSchema_(sh,type) {
 }
 // 先備份後轉換舊資料。此函式需由管理員於 Apps Script 手動執行，切勿在回報時自動搬移。
 // 以舊版共同欄位標題與回報類別識別各欄；不刪除原始內容，會建立隱藏的備份分頁。
+
+/**
+ * 管理員於正式 Apps Script 執行一次：先備份公堂進階班來源表，再將舊人數欄
+ * 改名為累計人數，並在原照片欄之前插入「已完成堂次」。
+ * 舊資料堂次留空，不自動判定已達標，也不更動原照片與回報編號。
+ */
+function migratePublicClassSessions(){
+  requireAdmin_();
+  const lock=LockService.getScriptLock();lock.waitLock(30000);
+  try{
+    const ss=sheet_(),expected=headersFor_('publicClass');
+    const legacy=expected.filter(x=>x!=='已完成堂次').map(x=>x==='累計已達標班員人數'?'堂數達標之班員人數':x);
+    const todo=[];
+    reportSheets_('publicClass').forEach(sh=>{
+      const observed=sh.getRange(1,1,1,Math.max(sh.getLastColumn(),expected.length)).getDisplayValues()[0];
+      if(expected.every((x,i)=>observed[i]===x)&&observed.slice(expected.length).every(x=>!x))return;
+      if(!legacy.every((x,i)=>observed[i]===x)||observed.slice(legacy.length).some(Boolean))
+        throw new Error('公堂進階班分頁格式不符，停止遷移：'+sh.getName());
+      todo.push(sh);
+    });
+    todo.forEach(sh=>{
+      const backup=('備份_'+sh.getName()+'_堂次_'+Utilities.formatDate(new Date(),'Asia/Taipei','MMdd_HHmmss')).slice(0,99);
+      sh.copyTo(ss).setName(backup).hideSheet();
+      sh.getRange(1,legacy.indexOf('堂數達標之班員人數')+1).setValue('累計已達標班員人數');
+      sh.insertColumnBefore(legacy.length);
+      sh.getRange(1,legacy.length).setValue('已完成堂次');
+    });
+    return {ok:true,migrated:todo.map(sh=>sh.getName()),message:'舊回報的堂次仍為空，需人工核對'};
+  }finally{lock.releaseLock();}
+}
+
 function migrateReportSheets() {
   const ss=sheet_();
   const legacy = {
@@ -1048,6 +1079,34 @@ function regionViewRows_(country,unit,district){
     });
     });
   });
+  // 公堂班只統計已達堂次的最高累計人數，未達者仍保留 0 分列。
+  const perAreaHall={},perReporterHall={};
+  publicClassEntries.forEach(obj=>{
+    if(!publicClassQualified_(obj))return;
+    const count=Number(obj.count),level=CLASS_LEVELS.indexOf(String(obj.classType).trim());
+    if(!Number.isInteger(count)||count<0)throw new Error('公堂進階班人數不正確');
+    const hall=String(obj.temple||'').trim();
+    const areaKey=JSON.stringify([obj.unit,obj.district]);
+    const aKey=JSON.stringify([areaKey,hall,level]);
+    perAreaHall[aKey]=Math.max(perAreaHall[aKey]||0,count);
+    if(!halls[hall])halls[hall]=[hall,0,0,0,0];
+    halls[hall][2+level]=Math.max(halls[hall][2+level],count);
+    const rep=String(obj.reporterName||'').trim();
+    if(rep){
+      const pKey=JSON.stringify([obj.unit,obj.district,rep,hall]);
+      const prKey=JSON.stringify([pKey,level]);
+      perReporterHall[prKey]=Math.max(perReporterHall[prKey]||0,count);
+    }
+  });
+  Object.entries(perAreaHall).forEach(([key,count])=>{
+    const [areaKey,,level]=JSON.parse(key);
+    regions[areaKey][7+level]+=count;
+  });
+  Object.entries(perReporterHall).forEach(([key,count])=>{
+    const [pKey,level]=JSON.parse(key),[unit,district,reporter,hall]=JSON.parse(pKey);
+    if(!publicPeople[pKey])publicPeople[pKey]=[hall,district,reporter,0,0,0,0];
+    publicPeople[pKey][4+level]=count;
+  });
   qualifiedPersonalClassCounts_(personalClassEntries).forEach(group=>{
     total[6+CLASS_LEVELS.indexOf(group.level)]++;
   });
@@ -1699,6 +1758,28 @@ const SETTLEMENT_HALL_HEADERS=['堂號','公堂渡眾',
 // 個人班成績歸屬成全者，但須同一班員達到各班別指定的不同堂次後才記 1 人。
 // 公堂進階班依既有的達標班員人數回報值彙總。
 // 個人進階班：同一單位、區域、成全者、班員、班別，按不同堂次計算達標班員。
+
+// 公堂進階班按每個班別完成的堂次與「累計已達標班員人數」兩項認定。
+// 同公堂、同班別回報以符合堂次條件的最高累計值為準，不逐筆加總。
+const PUBLIC_CLASS_MIN_SESSIONS_={'禮行':6,'義理':8,'仁德':10};
+function publicClassQualified_(obj){
+  const level=String(obj.classType||'').trim(),session=Number(obj.session);
+  return Object.prototype.hasOwnProperty.call(PUBLIC_CLASS_MIN_SESSIONS_,level)
+    &&String(obj.session===null||obj.session===undefined?'':obj.session).trim()!==''
+    &&Number.isInteger(session)&&session>=PUBLIC_CLASS_MIN_SESSIONS_[level]&&session<=24;
+}
+function maxQualifiedPublicClass_(records){
+  const totals={};
+  (records||[]).forEach(obj=>{
+    if(!publicClassQualified_(obj))return;
+    const n=Number(obj.count);
+    if(!Number.isInteger(n)||n<0)throw new Error('公堂進階班達標人數不正確');
+    const key=JSON.stringify([String(obj.temple||'').trim(),String(obj.classType||'').trim()]);
+    totals[key]=Math.max(totals[key]||0,n);
+  });
+  return totals;
+}
+
 const PERSONAL_CLASS_THRESHOLDS_={'禮行':6,'義理':8,'仁德':10};
 function qualifiedPersonalClassCounts_(entries){
   const groups={};
@@ -1719,7 +1800,7 @@ function qualifiedPersonalClassCounts_(entries){
 }
 
 function settlementRows_(){
-  const ss=sheet_(),regions={},people={},publicPeople={},halls={},seenIds={},districtOwners={},personalClassEntries=[];
+  const ss=sheet_(),regions={},people={},publicPeople={},halls={},seenIds={},districtOwners={},personalClassEntries=[],publicClassEntries=[];
   const idxSh=ss.getSheetByName('回報索引'),states={};
   if(idxSh&&idxSh.getLastRow()>1){
     idxSh.getRange(2,1,idxSh.getLastRow()-1,6).getValues().forEach(row=>{
@@ -1783,7 +1864,7 @@ function settlementRows_(){
           if(!people[personKey])people[personKey]=[d,mentor,0,0,0,0,0,0];
         }
       }
-      else if(type==='publicClass')area[7+levelIndex]+=score;
+      else if(type==='publicClass')publicClassEntries.push(obj);
       // Cleaning records count as effective reports, not a separate score column.
       area[11]++;
       if(['personal','family','temple'].includes(type)){
@@ -1803,11 +1884,11 @@ function settlementRows_(){
         // 同名堂號跨區將合併，管理員應確保堂號可唯一識別公堂。
         const hallKey=temple;
         if(!halls[hallKey])halls[hallKey]=[temple,0,0,0,0];
-        halls[hallKey][type==='public'?1:2+levelIndex]+=score;
+        if(type==='public')halls[hallKey][1]+=score;
         if(name){
           const key=JSON.stringify([u,d,name,temple]);
           if(!publicPeople[key])publicPeople[key]=[temple,d,name,0,0,0,0];
-          publicPeople[key][type==='public'?3:4+levelIndex]+=score;
+          if(type==='public')publicPeople[key][3]+=score;
         }
       }
     });
@@ -2296,7 +2377,7 @@ function awardEffect_(type,obj,sign,totals){
   if(!name)return; // Same convention as the four score settlement sheets.
   const kind=type==='public'||type==='publicClass'?'公堂':'個人';
   const key=awardKey_(kind,name,'',kind==='個人'?area:'');
-  if(type==='cleanTemple'||type==='personalClass')return; // 個人班由班員不同堂次達標索引統一計 1，不能逐筆加分。
+  if(type==='cleanTemple'||type==='personalClass'||type==='publicClass')return; // 個人班由班員不同堂次達標索引統一計 1，不能逐筆加分。
   const score=['personalClass','temple'].includes(type)?1:Number(obj.count);
   if(!Number.isInteger(score)||score<0)throw new Error('領獎回報分數必須是非負整數');
   const classType=String(obj.classType||'').trim();
@@ -2392,7 +2473,7 @@ function awardIncrementRows_(ss,cursors,initial,totals,classes,clean){
   const oldEvent=initial?eventLast:Number(cursors.EVENTS||1);
   if(eventLast<oldEvent)throw new Error('領獎異動紀錄被縮短，必須人工核對');
   next.EVENTS=eventLast;
-  next.SCORE_RULES_VERSION=2;
+  next.SCORE_RULES_VERSION=3;
   let corrected=0;
   if(!initial&&event&&eventLast>oldEvent){
     event.getRange(oldEvent+1,1,eventLast-oldEvent,AWARD_EVENT_HEADERS.length)
@@ -2416,6 +2497,27 @@ function awardIncrementRows_(ss,cursors,initial,totals,classes,clean){
         corrected++;
       });
   }
+  // 每次從公堂進階班來源計算達標累計最大值；舊缺堂次回報不計入。
+  Object.values(totals).forEach(row=>{
+    if(row[0]==='公堂'){row[10]=0;row[11]=0;row[12]=0;}
+  });
+  const verifiedPublicClass=[];
+  reportSheets_('publicClass').forEach(sh=>{
+    if(sh.getLastRow()<2)return;
+    ensureSchema_(sh,'publicClass');
+    sh.getRange(2,1,sh.getLastRow()-1,headersFor_('publicClass').length).getValues().forEach(row=>{
+      const id=String(row[0]||'').trim();
+      if(!id)return;
+      const idx=findIndex_(id);
+      if(idx&&String(idx.values[4])==='已取消')return;
+      verifiedPublicClass.push(awardSourceObject_('publicClass',row));
+    });
+  });
+  Object.entries(maxQualifiedPublicClass_(verifiedPublicClass)).forEach(([key,count])=>{
+    const [hall,level]=JSON.parse(key),tKey=awardKey_('公堂',hall,'','');
+    if(!totals[tKey])totals[tKey]=['公堂','',hall,0,0,0,0,0,0,0,0,0,0];
+    totals[tKey][10+CLASS_LEVELS.indexOf(level)]=count;
+  });
   // 從完整有效的班員堂次索引重算個人班達標人數，取代舊版逐筆計分。
   Object.values(totals).forEach(r=>{if(r[0]==='個人'){r[5]=0;r[6]=0;r[7]=0;}});
   awardClassQualified_(classes).forEach(group=>{
@@ -2443,8 +2545,8 @@ function settleAwardsNow(){
     const cursors={};
     if(!initial)cursor.getRange(2,1,cursor.getLastRow()-1,AWARD_CURSOR_HEADERS.length)
       .getValues().forEach(r=>{if(r[0])cursors[String(r[0])]=Number(r[1]);});
-    if(!initial&&Number(cursors.SCORE_RULES_VERSION)!==2)
-      throw new Error('安堂歸屬及個人班達標規則已更新，請先備份並由管理員執行「重建領獎累計（修復用）」，以免沿用舊式累計');
+    if(!initial&&Number(cursors.SCORE_RULES_VERSION)!==3)
+      throw new Error('公堂進階班堂次與累計人數規則已更新，請先備份並由管理員執行「重建領獎累計（修復用）」，以免沿用舊式累計');
     if(!initial&&(!Number.isInteger(cursors.EVENTS)||cursors.EVENTS<1||
       Object.values(cursors).some(n=>!Number.isInteger(n)||n<1)))
       throw new Error('領獎結算游標不完整，已停止以免重複計算');
