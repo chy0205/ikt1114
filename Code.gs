@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='regional-enhancements-20261112-v3';
+const API_BUILD='public-class-schema-20261213-v4';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -1061,8 +1061,14 @@ function regionViewRows_(country,unit,district){
     reportSheets_(type).forEach(sh=>{
     if(sh.getLastRow()<2)return;
     const header=headersFor_(type),actual=sh.getRange(1,1,1,header.length).getDisplayValues()[0];
-    if(header.some((h,i)=>h!==actual[i]))
-      throw new Error('工作表「'+sh.getName()+'」欄位格式不符，為避免誤送資料已停止');
+    const mismatches=header.map((expected,i)=>({expected,actual:String(actual[i]||''),column:i+1}))
+      .filter(item=>item.expected!==item.actual);
+    if(mismatches.length){
+      const first=mismatches[0];
+      throw new Error('工作表「'+sh.getName()+'」欄位格式不符；第'+first.column+
+        '欄應為「'+first.expected+'」，目前為「'+first.actual+'」。後端版本：'+API_BUILD+
+        '。為避免誤送資料已停止');
+    }
     sh.getRange(2,1,sh.getLastRow()-1,header.length).getValues().forEach(row=>{
       if(!row[0])return;
       const p={};spec.fields.forEach((k,i)=>p[k]=row[i+3]);
