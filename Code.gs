@@ -2276,6 +2276,8 @@ function awardEnsureProtected_(ss,title,headers,existing){
   return sh;
 }
 function awardWrite_(ss,prepared){
+  // Validate and assemble both outputs before any sheet is rewritten.
+  const dual=awardDualExportRows_(prepared.rows,awardHallAreas_(ss));
   // Preserve user-maintained rules; populate official PDF defaults only upon first creation.
   const shouldSeed=!prepared.ruleSheet||prepared.ruleSheet.getLastRow()<2;
   const rules=awardEnsureProtected_(ss,'獎項設定',AWARD_RULE_HEADERS,prepared.ruleSheet);
@@ -2284,7 +2286,6 @@ function awardWrite_(ss,prepared){
       .setValues(AWARD_OFFICIAL_RULES);
   awardEnsureProtected_(ss,'領獎紀錄',AWARD_CLAIM_HEADERS,prepared.claimSheet);
   settlementSheet_(ss,'領獎區',AWARD_VIEW_HEADERS,prepared.rows,prepared.viewSchema);
-  const dual=awardDualExportRows_(prepared.rows,awardHallAreas_(ss));
   settlementSheet_(ss,'領獎上議題',AWARD_AGENDA_HEADERS,dual.agenda,prepared.agendaSchema);
   settlementSheet_(ss,'領獎頒獎',AWARD_CEREMONY_HEADERS,dual.ceremony,prepared.ceremonySchema);
 }
