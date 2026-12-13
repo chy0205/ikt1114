@@ -2252,9 +2252,13 @@ function awardDualExportRows_(awardRows,hallAreas){
   const all=awardRows||[];
   const getArea=r=>String(r[3]||'').trim()||
     (String(r[1])==='公堂'?String((hallAreas||{})[String(r[2])]||''):'');
+  const pending=all.filter(r=>String(r[8])==='待領獎');
   return {
+    // 上議題：已領獎、待領獎及已領獎歷史均顯示，方便核對。
     agenda:all.map(r=>[getArea(r),r[2],
-      AWARD_AGENDA_NAMES_[String(r[4])]||String(r[5]||''),r[8]])
+      AWARD_AGENDA_NAMES_[String(r[4])]||String(r[5]||''),r[8]]),
+    // 頒獎：只提供尚未實際領取的獎項，不重覆安排已領獎者。
+    ceremony:pending.map(r=>[r[2],getArea(r),r[4],r[5],r[6],r[7],r[8],r[9],r[10]])
   };
 }
 
@@ -2264,8 +2268,9 @@ function awardPrepare_(ss,data){
   const claimSheet=awardProtectedSheet_(ss,'領獎紀錄',AWARD_CLAIM_HEADERS);
   const viewSchema=settlementSchema_(ss,'領獎區',AWARD_VIEW_HEADERS);
   const agendaSchema=settlementSchema_(ss,'領獎上議題',AWARD_AGENDA_HEADERS);
+  const ceremonySchema=settlementSchema_(ss,'領獎頒獎',AWARD_CEREMONY_HEADERS);
   const rules=awardRules_(ss),claims=awardClaims_(ss);
-  return {ruleSheet,claimSheet,viewSchema,agendaSchema,
+  return {ruleSheet,claimSheet,viewSchema,agendaSchema,ceremonySchema,
     rules,claims,rows:awardCandidates_(data,rules,claims)};
 }
 function awardEnsureProtected_(ss,title,headers,existing){
@@ -2289,9 +2294,10 @@ function awardWrite_(ss,prepared){
   awardEnsureProtected_(ss,'領獎紀錄',AWARD_CLAIM_HEADERS,prepared.claimSheet);
   settlementSheet_(ss,'領獎區',AWARD_VIEW_HEADERS,prepared.rows,prepared.viewSchema);
   settlementSheet_(ss,'領獎上議題',AWARD_AGENDA_HEADERS,dual.agenda,prepared.agendaSchema);
-  // 不再產生「領獎頒獎」。若舊版已建立，僅隱藏分頁，保留其原有資料供查核。
-  const previousCeremony=ss.getSheetByName('領獎頒獎');
-  if(previousCeremony&&!previousCeremony.isSheetHidden())previousCeremony.hideSheet();
+  // 只輸出待領獎項；已領獎的正式歷史留在「領獎區」和「領獎紀錄」。
+  const ceremony=prepared.ceremonySchema.sheet;
+  settlementSheet_(ss,'領獎頒獎',AWARD_CEREMONY_HEADERS,dual.ceremony,prepared.ceremonySchema);
+  if(ceremony&&ceremony.isSheetHidden())ceremony.showSheet();
 }
 /** 管理員核發完成後才登記，永不因年度或下一次結算自動清除。 */
 function registerAwardClaim(awardId,note){
