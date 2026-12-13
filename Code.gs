@@ -2248,14 +2248,13 @@ function awardHallAreas_(ss){
 }
 function awardDualExportRows_(awardRows,hallAreas){
   // 全部符合資格及歷史已領獎項都顯示；是否真的領過以「領獎紀錄」為準。
-  // 兩份名單僅是同一資格清單的不同呈現，不會創造新的領獎權利。
+  // 上議題為同一資格清單的簡易呈現，不會創造新的領獎權利。
   const all=awardRows||[];
   const getArea=r=>String(r[3]||'').trim()||
     (String(r[1])==='公堂'?String((hallAreas||{})[String(r[2])]||''):'');
   return {
     agenda:all.map(r=>[getArea(r),r[2],
-      AWARD_AGENDA_NAMES_[String(r[4])]||String(r[5]||''),r[8]]),
-    ceremony:all.map(r=>[r[2],getArea(r),r[4],r[5],r[6],r[7],r[8],r[9],r[10]])
+      AWARD_AGENDA_NAMES_[String(r[4])]||String(r[5]||''),r[8]])
   };
 }
 
@@ -2265,9 +2264,8 @@ function awardPrepare_(ss,data){
   const claimSheet=awardProtectedSheet_(ss,'領獎紀錄',AWARD_CLAIM_HEADERS);
   const viewSchema=settlementSchema_(ss,'領獎區',AWARD_VIEW_HEADERS);
   const agendaSchema=settlementSchema_(ss,'領獎上議題',AWARD_AGENDA_HEADERS);
-  const ceremonySchema=settlementSchema_(ss,'領獎頒獎',AWARD_CEREMONY_HEADERS);
   const rules=awardRules_(ss),claims=awardClaims_(ss);
-  return {ruleSheet,claimSheet,viewSchema,agendaSchema,ceremonySchema,
+  return {ruleSheet,claimSheet,viewSchema,agendaSchema,
     rules,claims,rows:awardCandidates_(data,rules,claims)};
 }
 function awardEnsureProtected_(ss,title,headers,existing){
@@ -2291,7 +2289,9 @@ function awardWrite_(ss,prepared){
   awardEnsureProtected_(ss,'領獎紀錄',AWARD_CLAIM_HEADERS,prepared.claimSheet);
   settlementSheet_(ss,'領獎區',AWARD_VIEW_HEADERS,prepared.rows,prepared.viewSchema);
   settlementSheet_(ss,'領獎上議題',AWARD_AGENDA_HEADERS,dual.agenda,prepared.agendaSchema);
-  settlementSheet_(ss,'領獎頒獎',AWARD_CEREMONY_HEADERS,dual.ceremony,prepared.ceremonySchema);
+  // 不再產生「領獎頒獎」。若舊版已建立，僅隱藏分頁，保留其原有資料供查核。
+  const previousCeremony=ss.getSheetByName('領獎頒獎');
+  if(previousCeremony&&!previousCeremony.isSheetHidden())previousCeremony.hideSheet();
 }
 /** 管理員核發完成後才登記，永不因年度或下一次結算自動清除。 */
 function registerAwardClaim(awardId,note){
