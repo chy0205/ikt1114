@@ -1042,7 +1042,7 @@ function regionViewRows_(country,unit,district){
     index.getRange(2,1,index.getLastRow()-1,5).getValues().forEach(row=>{
       if(row[0])statusById[String(row[0])]=String(row[4]||'已回報');
     });
-  const total=['各國',target.unit,target.district,0,0,0,0,0,0,0,0,0,0,0],details=[],personalClassEntries=[];
+  const total=['各國',target.unit,target.district,0,0,0,0,0,0,0,0,0,0,0],details=[],personalClassEntries=[],publicClassEntries=[];
   Object.keys(TYPES).forEach(type=>{
     const spec=TYPES[type];
     reportSheets_(type).forEach(sh=>{
@@ -1070,6 +1070,7 @@ function regionViewRows_(country,unit,district){
         // Monthly cleaning evidence appears in details but is not a score metric.
       }else if(metric)total[metric]+=type==='temple'?1:count;
       else if(type==='personalClass')personalClassEntries.push({id,obj:p});
+      else if(type==='publicClass')publicClassEntries.push(p);
       else{
         const classIndex=CLASS_LEVELS.indexOf(String(p.classType||'').trim());
         if(classIndex<0)throw new Error('進階班類別不是禮行、義理或仁德，停止統計：'+id);
@@ -1079,33 +1080,11 @@ function regionViewRows_(country,unit,district){
     });
     });
   });
-  // 公堂班只統計已達堂次的最高累計人數，未達者仍保留 0 分列。
-  const perAreaHall={},perReporterHall={};
-  publicClassEntries.forEach(obj=>{
-    if(!publicClassQualified_(obj))return;
-    const count=Number(obj.count),level=CLASS_LEVELS.indexOf(String(obj.classType).trim());
-    if(!Number.isInteger(count)||count<0)throw new Error('公堂進階班人數不正確');
-    const hall=String(obj.temple||'').trim();
-    const areaKey=JSON.stringify([obj.unit,obj.district]);
-    const aKey=JSON.stringify([areaKey,hall,level]);
-    perAreaHall[aKey]=Math.max(perAreaHall[aKey]||0,count);
-    if(!halls[hall])halls[hall]=[hall,0,0,0,0];
-    halls[hall][2+level]=Math.max(halls[hall][2+level],count);
-    const rep=String(obj.reporterName||'').trim();
-    if(rep){
-      const pKey=JSON.stringify([obj.unit,obj.district,rep,hall]);
-      const prKey=JSON.stringify([pKey,level]);
-      perReporterHall[prKey]=Math.max(perReporterHall[prKey]||0,count);
-    }
-  });
-  Object.entries(perAreaHall).forEach(([key,count])=>{
-    const [areaKey,,level]=JSON.parse(key);
-    regions[areaKey][7+level]+=count;
-  });
-  Object.entries(perReporterHall).forEach(([key,count])=>{
-    const [pKey,level]=JSON.parse(key),[unit,district,reporter,hall]=JSON.parse(pKey);
-    if(!publicPeople[pKey])publicPeople[pKey]=[hall,district,reporter,0,0,0,0];
-    publicPeople[pKey][4+level]=count;
+  // 區域負責人查看的是同區公堂的有效累計人數，不能把重複回報相加。
+  const maxByHall=maxQualifiedPublicClass_(publicClassEntries);
+  Object.entries(maxByHall).forEach(([key,n])=>{
+    const [,level]=JSON.parse(key);
+    total[9+CLASS_LEVELS.indexOf(level)]+=n;
   });
   qualifiedPersonalClassCounts_(personalClassEntries).forEach(group=>{
     total[6+CLASS_LEVELS.indexOf(group.level)]++;
@@ -1893,6 +1872,34 @@ function settlementRows_(){
       }
     });
     });
+  });
+  // 公堂班只統計已達堂次的最高累計人數，未達者仍保留 0 分列。
+  const perAreaHall={},perReporterHall={};
+  publicClassEntries.forEach(obj=>{
+    if(!publicClassQualified_(obj))return;
+    const count=Number(obj.count),level=CLASS_LEVELS.indexOf(String(obj.classType).trim());
+    if(!Number.isInteger(count)||count<0)throw new Error('公堂進階班人數不正確');
+    const hall=String(obj.temple||'').trim();
+    const areaKey=JSON.stringify([obj.unit,obj.district]);
+    const aKey=JSON.stringify([areaKey,hall,level]);
+    perAreaHall[aKey]=Math.max(perAreaHall[aKey]||0,count);
+    if(!halls[hall])halls[hall]=[hall,0,0,0,0];
+    halls[hall][2+level]=Math.max(halls[hall][2+level],count);
+    const rep=String(obj.reporterName||'').trim();
+    if(rep){
+      const pKey=JSON.stringify([obj.unit,obj.district,rep,hall]);
+      const prKey=JSON.stringify([pKey,level]);
+      perReporterHall[prKey]=Math.max(perReporterHall[prKey]||0,count);
+    }
+  });
+  Object.entries(perAreaHall).forEach(([key,count])=>{
+    const [areaKey,,level]=JSON.parse(key);
+    regions[areaKey][7+level]+=count;
+  });
+  Object.entries(perReporterHall).forEach(([key,count])=>{
+    const [pKey,level]=JSON.parse(key),[unit,district,reporter,hall]=JSON.parse(pKey);
+    if(!publicPeople[pKey])publicPeople[pKey]=[hall,district,reporter,0,0,0,0];
+    publicPeople[pKey][4+level]=count;
   });
   qualifiedPersonalClassCounts_(personalClassEntries).forEach(group=>{
     const levelIndex=CLASS_LEVELS.indexOf(group.level),areaKey=JSON.stringify([group.unit,group.district]);
