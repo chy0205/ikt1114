@@ -1608,6 +1608,7 @@ const TEST_RESET_DERIVED_SHEETS_=[
   '個人成績結算','公堂成績結算','公堂總成績結算','區域成績結算',
   '領獎累計','領獎結算游標','領獎異動紀錄',
   '領獎個人班出席索引','領獎整潔回報索引','莊嚴淨土回報核對','領獎區',
+  '領獎上議題','領獎頒獎',
   '領獎紀錄'
 ];
 function testResetTargets_(ss){
@@ -1657,6 +1658,8 @@ function resetTestDataBeforeLaunch(confirmation,expectedSnapshot){
     expected[ss.getSheetByName('領獎整潔回報索引')?.getSheetId()||'-clean-']=AWARD_CLEAN_HEADERS;
     expected[ss.getSheetByName('莊嚴淨土回報核對')?.getSheetId()||'-clean-check-']=AWARD_CLEAN_CHECK_HEADERS;
     expected[ss.getSheetByName('領獎區')?.getSheetId()||'-award-view-']=AWARD_VIEW_HEADERS;
+    expected[ss.getSheetByName('領獎上議題')?.getSheetId()||'-award-agenda-']=AWARD_AGENDA_HEADERS;
+    expected[ss.getSheetByName('領獎頒獎')?.getSheetId()||'-award-ceremony-']=AWARD_CEREMONY_HEADERS;
     expected[ss.getSheetByName('領獎紀錄')?.getSheetId()||'-claims-']=AWARD_CLAIM_HEADERS;
     expected[ss.getSheetByName('個人成績結算')?.getSheetId()||'-personal-']=SETTLEMENT_PERSON_HEADERS;
     expected[ss.getSheetByName('公堂成績結算')?.getSheetId()||'-public-']=SETTLEMENT_PUBLIC_HEADERS;
@@ -2027,6 +2030,23 @@ function settlementSheet_(ss,title,headers,rows,checked){
 const AWARD_RULE_HEADERS=['獎項代碼','獎項名稱','對象','成績項目','達標門檻','啟用'];
 const AWARD_CLAIM_HEADERS=['領獎識別碼','對象','區域','姓名／堂號','獎項代碼','獎項名稱','領獎時間','登記管理員','備註'];
 const AWARD_VIEW_HEADERS=['領獎識別碼','對象','姓名／堂號','來源區域','獎項代碼','獎項名稱','累計成績','達標門檻','領獎狀態','領獎時間','結算時間'];
+// 「白陽慈航 上議題.xlsx」與「頒獎.xlsx」範本的兩種呈現；不建立第二套領獎資格。
+const AWARD_AGENDA_HEADERS=['區域','姓名／堂號','獎項名稱'];
+const AWARD_CEREMONY_HEADERS=['姓名／堂號','來源區域','獎項代碼','獎項名稱','累計成績','達標門檻','領獎狀態','領獎時間','結算時間'];
+const AWARD_AGENDA_NAMES_={
+  PERSONAL_3:'白陽慈航獎－達渡眾3人',
+  PERSONAL_6:'白陽慈航獎－達渡眾6人',
+  PERSONAL_10:'白陽慈航獎－達10人',
+  FAMILY_12:'白陽慈航獎－家堂渡眾',
+  PUBLIC_30:'白陽慈航獎－公堂渡眾',
+  PERSONAL_LI_6:'白陽慈航獎－個人禮行',
+  PERSONAL_YI_8:'白陽慈航獎－個人義理',
+  PERSONAL_REN_10:'白陽慈航獎－個人仁德',
+  PUBLIC_LI_10:'白陽慈航獎－公堂禮行',
+  PUBLIC_YI_10:'白陽慈航獎－公堂義理',
+  PUBLIC_REN_10:'白陽慈航獎－公堂仁德',
+  TEMPLE_1:'白陽慈航獎－成全安堂'
+};
 const AWARD_PERSON_METRICS={
   '個人渡眾':2,'家壇渡眾':3,'禮行':4,'義理':5,'仁德':6,'成全安堂回報':7
 };
@@ -2197,13 +2217,56 @@ function awardCandidates_(data,rules,claims){
     String(a[4]).localeCompare(String(b[4]),'zh-Hant'));
   return rows;
 }
+// 從有效公堂來源找「上議題／頒獎」需要的區域；獎項資格仍由原本領獎區決定。
+function awardHallAreas_(ss){
+  const result={},states={};
+  const idx=ss.getSheetByName('回報索引');
+  if(idx&&idx.getLastRow()>1)
+    idx.getRange(2,1,idx.getLastRow()-1,5).getValues().forEach(row=>{
+      if(row[0])states[String(row[0])]=String(row[4]||'已回報');
+    });
+  ['public','publicClass'].forEach(type=>{
+    reportSheets_(type).forEach(sh=>{
+      if(sh.getLastRow()<2)return;
+      ensureSchema_(sh,type);
+      sh.getRange(2,1,sh.getLastRow()-1,headersFor_(type).length).getValues().forEach(row=>{
+        const id=String(row[0]||'').trim();
+        if(!id||states[id]==='已取消')return;
+        const fields={};
+        TYPES[type].fields.forEach((field,i)=>fields[field]=row[i+3]);
+        const hall=String(fields.temple||'').trim(),area=String(fields.district||'').trim();
+        if(!hall||!area)return;
+        if(!result[hall])result[hall]={};
+        result[hall][area]=true;
+      });
+    });
+  });
+  return Object.fromEntries(Object.entries(result).map(([hall,areas])=>[
+    hall,Object.keys(areas).sort((a,b)=>a.localeCompare(b,'zh-Hant')).join('、')
+  ]));
+}
+function awardDualExportRows_(awardRows,hallAreas){
+  // 兩份列印清單只列「待領獎」，避免歷史已領獎者再次被印上頒獎名單。
+  const pending=(awardRows||[]).filter(r=>String(r[8])==='待領獎');
+  const getArea=r=>String(r[3]||'').trim()||
+    (String(r[1])==='公堂'?String((hallAreas||{})[String(r[2])]||''):'');
+  return {
+    agenda:pending.map(r=>[getArea(r),r[2],
+      AWARD_AGENDA_NAMES_[String(r[4])]||String(r[5]||'')]),
+    ceremony:pending.map(r=>[r[2],getArea(r),r[4],r[5],r[6],r[7],r[8],r[9],r[10]])
+  };
+}
+
 function awardPrepare_(ss,data){
   // 預先核對保護工作表，不能清空既有的領獎歷史。
   const ruleSheet=awardProtectedSheet_(ss,'獎項設定',AWARD_RULE_HEADERS);
   const claimSheet=awardProtectedSheet_(ss,'領獎紀錄',AWARD_CLAIM_HEADERS);
   const viewSchema=settlementSchema_(ss,'領獎區',AWARD_VIEW_HEADERS);
+  const agendaSchema=settlementSchema_(ss,'領獎上議題',AWARD_AGENDA_HEADERS);
+  const ceremonySchema=settlementSchema_(ss,'領獎頒獎',AWARD_CEREMONY_HEADERS);
   const rules=awardRules_(ss),claims=awardClaims_(ss);
-  return {ruleSheet,claimSheet,viewSchema,rules,claims,rows:awardCandidates_(data,rules,claims)};
+  return {ruleSheet,claimSheet,viewSchema,agendaSchema,ceremonySchema,
+    rules,claims,rows:awardCandidates_(data,rules,claims)};
 }
 function awardEnsureProtected_(ss,title,headers,existing){
   let sh=existing;
@@ -2221,6 +2284,9 @@ function awardWrite_(ss,prepared){
       .setValues(AWARD_OFFICIAL_RULES);
   awardEnsureProtected_(ss,'領獎紀錄',AWARD_CLAIM_HEADERS,prepared.claimSheet);
   settlementSheet_(ss,'領獎區',AWARD_VIEW_HEADERS,prepared.rows,prepared.viewSchema);
+  const dual=awardDualExportRows_(prepared.rows,awardHallAreas_(ss));
+  settlementSheet_(ss,'領獎上議題',AWARD_AGENDA_HEADERS,dual.agenda,prepared.agendaSchema);
+  settlementSheet_(ss,'領獎頒獎',AWARD_CEREMONY_HEADERS,dual.ceremony,prepared.ceremonySchema);
 }
 /** 管理員核發完成後才登記，永不因年度或下一次結算自動清除。 */
 function registerAwardClaim(awardId,note){
