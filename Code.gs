@@ -204,7 +204,7 @@ function validate_(p) {
   for (const key of spec.fields) if (p[key] === undefined || p[key] === null || String(p[key]).trim() === '') throw new Error('缺少必填欄位：' + key);
   if (p.classType && !['禮行','義理','仁德'].includes(p.classType)) throw new Error('進階班類別錯誤');
   if(p.type==='cleanTemple')validateCleanPeriod_(p);
-  if (p.session && (!Number.isInteger(Number(p.session)) || +p.session < 1 || +p.session > 24)) throw new Error('上課次數必須為1至24');
+  if (spec.fields.includes('session') && (!Number.isInteger(Number(p.session)) || +p.session < 1 || +p.session > 24)) throw new Error('已完成堂次必須為1至24');
   if (spec.fields.includes('count') && (!Number.isInteger(Number(p.count)) || Number(p.count) < 0)) throw new Error('人數必須是非負整數');
   if (p.eventDate && (!/^\d{4}-\d{2}-\d{2}$/.test(p.eventDate) || isNaN(Date.parse(p.eventDate)))) throw new Error('日期格式錯誤');
   const files = p.files || [];
@@ -565,7 +565,7 @@ function validateChangeFields_(type,p){
   spec.fields.forEach(k=>{if(!String(p[k]===undefined?'':p[k]).trim())throw new Error(k+' 為必填');});
   if(p.classType&&!['禮行','義理','仁德'].includes(p.classType))throw new Error('進階班類別錯誤');
   if(type==='cleanTemple')validateCleanPeriod_(p);
-  if(p.session&&(!Number.isInteger(Number(p.session))||Number(p.session)<1||Number(p.session)>24))throw new Error('上課次數錯誤');
+  if(spec.fields.includes('session')&&(!Number.isInteger(Number(p.session))||Number(p.session)<1||Number(p.session)>24))throw new Error('已完成堂次必須為1至24');
   if(p.count!==undefined&&(!/^\d+$/.test(String(p.count))||!Number.isSafeInteger(Number(p.count))))throw new Error('人數必須為非負整數');
   if(p.eventDate){
     const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(p.eventDate));
