@@ -234,6 +234,19 @@ function safeText_(x) {
  * 試算表／Drive OAuth 授權畫面；這個檢查不會建立檔案或修改成績。
  * 網頁使用者不需要，也不應取得整個 Drive 的編輯權限。
  */
+/**
+ * 在 Apps Script 編輯器由管理員手動執行，讓 Google 授權所有結算相關權限。
+ * 不產生成績、不移動游標、不寫入領獎名單或領獎紀錄。
+ */
+function authorizeAwardSettlement(){
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  const admin=requireAdmin_();
+  const ss=SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const lock=LockService.getScriptLock();
+  if(!ss||!lock)throw new Error('尚無法存取結算服務');
+  Logger.log('領獎結算授權檢查完成：'+ss.getName()+' / '+admin);
+  return {ok:true,message:'授權檢查完成；請從試算表管理員選單執行直接領獎結算'};
+}
 function authorizeServices(){
   const spreadsheet=SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
   const folder=DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);
@@ -789,6 +802,7 @@ function onOpen(e){
     .addItem('將舊六張原始回報按年度歸檔…','adminMigrateRawByYearPrompt')
     .addItem('重新結算個人與區域成績…','adminRecalculateScoresPrompt')
     .addItem('領獎結算面板（按鈕）…','adminOpenAwardSettlementPanel')
+    .addItem('直接結算領獎（授權異常時使用）…','adminSettleAwardsPrompt')
     .addItem('同步 PDF 正式獎項規則…','adminSyncOfficialAwardRulesPrompt')
     .addItem('登記已領獎（不可重領）…','adminRegisterAwardClaimPrompt')
     .addItem('重建領獎累計（修復用）…','adminRebuildAwardTotalsPrompt')
