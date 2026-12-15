@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='report-type-gates-20261215-v5';
+const API_BUILD='report-type-gate-reasons-20261215-v6';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -187,57 +187,81 @@ function sheet_() { return SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID); }
  * 不公開任何管理員修改操作；公開 API 只讀狀態，送出時後端重新檢查。
  */
 const REPORT_GATE_TAB_='回報項目設定';
-const REPORT_GATE_HEADERS_=['回報項目','回報狀態'];
-function reportGateStatus_(){
+const REPORT_GATE_HEADERS_=['回報項目','回報狀態','暫停原因'];
+const REPORT_GATE_DEFAULT_REASON_='此項目目前暫停回報，詳情請洽管理員';
+function reportGateDetails_(){
   const result={};
-  Object.keys(TYPES).forEach(type=>result[type]=true);
+  Object.keys(TYPES).forEach(type=>result[type]={enabled:true,reason:''});
   const sh=sheet_().getSheetByName(REPORT_GATE_TAB_);
-  if(!sh)return result;
-  const head=sh.getRange(1,1,1,2).getDisplayValues()[0];
-  if(head[0]!==REPORT_GATE_HEADERS_[0]||head[1]!==REPORT_GATE_HEADERS_[1])
-    throw new Error('「回報項目設定」表頭不符，停止讀取回報開關');
-  if(sh.getLastColumn()>2&&sh.getRange(1,3,1,sh.getLastColumn()-2).getDisplayValues()[0].some(Boolean))
-    throw new Error('「回報項目設定」表頭有額外欄位，請核對');
+  if(!sh)return result; // 新版尚未初始化時不影響原有回報
+  const head=sh.getRange(1,1,1,3).getDisplayValues()[0];
+  // 舊版兩欄設定表可繼續讀取，管理員執行初始化選單會自動補第三欄。
+  if(head[0]!==REPORT_GATE_HEADERS_[0]||head[1]!==REPORT_GATE_HEADERS_[1]||
+     (head[2]&&head[2]!==REPORT_GATE_HEADERS_[2]))
+    throw new Error('「回報項目設定」表頭不符，請由管理員檢查');
+  if(sh.getLastColumn()>3&&sh.getRange(1,4,1,sh.getLastColumn()-3)
+      .getDisplayValues()[0].some(Boolean))
+    throw new Error('「回報項目設定」有未知欄位，請核對');
   const byLabel={};
-  Object.keys(TYPES).forEach(t=>byLabel[TYPES[t].sheet]=t);
+  Object.keys(TYPES).forEach(type=>byLabel[TYPES[type].sheet]=type);
   const seen={};
-  const rows=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,2).getDisplayValues():[];
+  const rows=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,3).getDisplayValues():[];
   rows.forEach((row,i)=>{
-    const name=String(row[0]||'').trim(),state=String(row[1]||'').trim();
-    if(!name&&!state)return;
-    const key=byLabel[name];
-    if(!key||seen[key]||!['開放','暫停'].includes(state))
-      throw new Error('「回報項目設定」第'+(i+2)+'列內容不正確；只可使用正式類別名稱及「開放／暫停」');
-    seen[key]=true;result[key]=state==='開放';
+    const name=String(row[0]||'').trim(),state=String(row[1]||'').trim(),
+      reason=String(row[2]||'').trim();
+    if(!name&&!state&&!reason)return;
+    const type=byLabel[name];
+    if(!type||seen[type]||!['開放','暫停'].includes(state))
+      throw new Error('「回報項目設定」第'+(i+2)+'列有無效類別或回報狀態');
+    if(reason.length>300)throw new Error('「回報項目設定」第'+(i+2)+'列暫停原因不可超過300字');
+    seen[type]=true;
+    result[type]={enabled:state==='開放',reason:state==='暫停'?
+      (reason||REPORT_GATE_DEFAULT_REASON_):''};
   });
   if(Object.keys(seen).length!==Object.keys(TYPES).length)
-    throw new Error('「回報項目設定」必須包含全部七個回報項目，每項一列');
+    throw new Error('「回報項目設定」必須完整列出七個回報項目');
+  return result;
+}
+function reportGateStatus_(){
+  const details=reportGateDetails_(),result={};
+  Object.keys(details).forEach(type=>result[type]=details[type].enabled);
   return result;
 }
 function initReportGateSettings_(){
   requireAdmin_();
   const ss=sheet_();let sh=ss.getSheetByName(REPORT_GATE_TAB_);
   if(sh){
-    reportGateStatus_();return {ok:true,created:false,url:ss.getUrl()};
+    reportGateDetails_(); // 先驗證，避免覆蓋不符合的舊表
+    const wasLegacy=String(sh.getRange('C1').getDisplayValue()||'').trim()==='';
+    if(wasLegacy){
+      // 只補 C 欄，不搬動、重建、覆寫 A/B 或其他原資料。
+      sh.getRange('C1').setValue(REPORT_GATE_HEADERS_[2]);
+      sh.getRange('C2:C8').setWrap(true);
+      sh.autoResizeColumn(3);
+    }
+    return {ok:true,created:false,upgraded:wasLegacy,url:ss.getUrl()};
   }
   sh=ss.insertSheet(REPORT_GATE_TAB_);
-  const rows=Object.keys(TYPES).map(t=>[TYPES[t].sheet,'開放']);
-  sh.getRange(1,1,1,2).setValues([REPORT_GATE_HEADERS_]);
-  sh.getRange(2,1,rows.length,2).setValues(rows);
+  const rows=Object.keys(TYPES).map(t=>[TYPES[t].sheet,'開放','']);
+  sh.getRange(1,1,1,3).setValues([REPORT_GATE_HEADERS_]);
+  sh.getRange(2,1,rows.length,3).setValues(rows);
   const rule=SpreadsheetApp.newDataValidation()
     .requireValueInList(['開放','暫停'],true).setAllowInvalid(false).build();
   sh.getRange(2,2,rows.length,1).setDataValidation(rule);
   sh.setFrozenRows(1);
-  sh.getRange('A1:B1').setFontWeight('bold').setBackground('#e6f1e8');
-  sh.autoResizeColumns(1,2);
-  return {ok:true,created:true,url:ss.getUrl()};
+  sh.getRange('A1:C1').setFontWeight('bold').setBackground('#e6f1e8');
+  sh.getRange('C2:C8').setWrap(true);
+  sh.autoResizeColumns(1,3);
+  return {ok:true,created:true,upgraded:false,url:ss.getUrl()};
 }
 function adminInitializeReportGatePrompt(){
   requireAdmin_();
   const result=initReportGateSettings_();
-  SpreadsheetApp.getUi().alert('回報開關設定',
-    result.created?'已建立「回報項目設定」，七項預設全部開放。之後直接修改 B 欄「開放／暫停」。':
-      '「回報項目設定」已存在且格式正確。直接修改 B 欄即可；不會覆蓋你原本的設定。',
+  const message=result.created?'已建立七項回報設定，預設全部開放。':
+    result.upgraded?'已保留既有開關狀態並新增 C 欄「暫停原因」。':
+      '既有回報項目設定已檢查完成，原本開關與原因均保留。';
+  SpreadsheetApp.getUi().alert('回報項目設定',
+    message+'\nB 欄選「開放／暫停」，C 欄可自行填寫暫停原因（最多300字）。',
     SpreadsheetApp.getUi().ButtonSet.OK);
   return result;
 }
@@ -250,7 +274,7 @@ function getOptions_() {
   // Country is entered by the reporter; blank column A must not hide units.
   const options = rows.filter(r => String(r[1]||'').trim() && String(r[2]||'').trim())
     .map(r => ({country:String(r[0]||'').trim(),unit:String(r[1]).trim(),district:String(r[2]).trim()}));
-  return {ok:true,options,reportEnabled:reportGateStatus_()};
+  return {ok:true,options,reportEnabled:reportGateStatus_(),reportGateDetails:reportGateDetails_()};
 }
 function validateCleanPeriod_(p){
   const month=String(p.lunarMonth||'').trim(),day=String(p.lunarDay||'').trim();
@@ -364,8 +388,9 @@ function submit_(p) {
   const created=[];
   try {
     // Must check inside the write lock to prevent accepting a stale already-open form.
-    if(reportGateStatus_()[p.type]!==true)
-      throw new Error('「'+TYPES[p.type].sheet+'」目前暫停回報，請聯絡管理員');
+    const gate=reportGateDetails_()[p.type];
+    if(!gate||!gate.enabled)
+      throw new Error('「'+TYPES[p.type].sheet+'」目前暫停回報。原因：'+(gate&&gate.reason||REPORT_GATE_DEFAULT_REASON_));
     const submittedAt=new Date(),spec=TYPES[p.type],
       sh=reportSheet_(p.type,reportYear_(submittedAt)),id=Utilities.getUuid();
     const files=storePhotos_(p.files||[],id,created);
