@@ -187,6 +187,7 @@ const LABEL = {country:'國家',unit:'單位',district:'區域',reporterName:'�
   session:'2026/11/15迄今第幾次上課',lunarMonth:'農曆年月（例如2027-01、2027-閏06）',lunarDay:'農曆回報日',files:'上傳照片（最多5張，每張5MB）'};
 let options = [];
 let optionsReady = false;
+let reportEnabled = null; // null before current settings have been fetched
 const el = id => document.getElementById(id);
 const form = el('form');
 const submitButton = el('submit');
@@ -301,7 +302,7 @@ function setShown(key,shown){
 }
 function showSteps(){
   const spec=TYPES[el('type').value];
-  if(!spec){submitButton.classList.add('hidden');return;}
+  if(!spec||!typeReportingOpen_()){submitButton.classList.add('hidden');return;}
   const country=el('country')?.value.trim()||'';
   const unit=el('unit')?.value||'';
   const district=el('district')?.value||'';
@@ -337,6 +338,24 @@ function validateCountryChoice_(){
   el('ipCountryHint').textContent='國家可自行輸入，不限制對應單位；請從完整單位清單選擇，再選所屬區域。';
   return valid;
 }
+function applyReportGateOptions_(){
+  // Keep options in the DOM for old report lookups; disabled options cannot be selected.
+  for(const option of typeField.options){
+    if(!option.value)continue;
+    const open=reportEnabled!==null&&reportEnabled[option.value]===true;
+    option.disabled=!open;
+    option.textContent=option.dataset.originalLabel||
+      (option.dataset.originalLabel=option.textContent.replace(/（暫停回報）$/,''));
+    if(!open)option.textContent+='（暫停回報）';
+  }
+  if(typeField.value&&reportEnabled?.[typeField.value]!==true){
+    typeField.value='';
+    closeReportReview_();
+  }
+}
+function typeReportingOpen_(){
+  return reportEnabled!==null&&reportEnabled[typeField.value]===true;
+}
 function renderType(){
   closeReportReview_();
   // Preserve manually entered geography when switching report categories.
@@ -345,7 +364,11 @@ function renderType(){
   const target=el('dynamic');target.replaceChildren();el('status').textContent='';
   el('typeHelp').textContent=TYPE_HELP[typeField.value]||'選擇回報類別後，會依序顯示需要填寫的資料。';
   const spec=TYPES[el('type').value];
-  if(!spec){submitButton.classList.add('hidden');return;}
+  if(!spec||!typeReportingOpen_()){
+    submitButton.classList.add('hidden');
+    if(spec)el('typeHelp').textContent='這個項目目前暫停回報，請選擇其他類別。';
+    return;
+  }
   for(const key of spec)target.append(field(key));
   el('country').addEventListener('input',onCountryChange);
   el('country').addEventListener('change',()=>{
@@ -380,12 +403,16 @@ async function loadOptions(){
     const r=await fetch(API_URL+'?action=options'),data=await r.json();
     if(!data.ok)throw Error(data.error||'選項載入失敗');
     options=Array.isArray(data.options)?data.options:[];
+    reportEnabled=(data.reportEnabled&&typeof data.reportEnabled==='object')?data.reportEnabled:null;
     optionsReady=options.some(o=>o.unit&&o.district);
+    applyReportGateOptions_();
     renderType();
     if(!optionsReady){el('status').className='status error';el('status').textContent='目前沒有可用的單位／區域選項，請管理員確認「選項設定」B、C 欄及 Apps Script API 部署。';}
     // Available country names are suggestions only; no third-party IP lookup.
   } catch(e) {
     optionsReady=false;
+    reportEnabled=null;
+    applyReportGateOptions_();
     el('status').className='status error';
     el('status').textContent='無法載入單位／區域選項。請檢查網路、Apps Script 部署及「選項設定」B、C 欄，重新整理後再試：'+e.message;
   }
@@ -494,6 +521,11 @@ el('reviewChecked').addEventListener('change',()=>{
 el('reviewSend').addEventListener('click',async()=>{
   if(reportingInFlight||!reviewSnapshot||!el('reviewChecked').checked)return;
   const snapshot=reviewSnapshot;
+  if(reportEnabled?.[snapshot.type]!==true){
+    closeReportReview_();
+    statusMessage('status','此回報項目目前暫停回報，請重新整理頁面查看最新狀態。',true);
+    return;
+  }
   reportingInFlight=true;
   const btn=el('reviewSend'),status=el('status');
   btn.disabled=true;el('reviewBack').disabled=true;
