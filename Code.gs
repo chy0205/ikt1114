@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='public-class-schema-20261213-v4';
+const API_BUILD='report-type-gates-20261215-v5';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -180,6 +180,68 @@ function doPost(e) {
 
 function json_(value) { return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON); }
 function sheet_() { return SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID); }
+
+/**
+ * 七類回報開關：只有 A/B 欄，A=固定回報類別名稱，B=「開放」或「暫停」。
+ * 舊系統尚未建立此表時維持全部開放；正式啟用時由管理員初始化。
+ * 不公開任何管理員修改操作；公開 API 只讀狀態，送出時後端重新檢查。
+ */
+const REPORT_GATE_TAB_='回報項目設定';
+const REPORT_GATE_HEADERS_=['回報項目','回報狀態'];
+function reportGateStatus_(){
+  const result={};
+  Object.keys(TYPES).forEach(type=>result[type]=true);
+  const sh=sheet_().getSheetByName(REPORT_GATE_TAB_);
+  if(!sh)return result;
+  const head=sh.getRange(1,1,1,2).getDisplayValues()[0];
+  if(head[0]!==REPORT_GATE_HEADERS_[0]||head[1]!==REPORT_GATE_HEADERS_[1])
+    throw new Error('「回報項目設定」表頭不符，停止讀取回報開關');
+  if(sh.getLastColumn()>2&&sh.getRange(1,3,1,sh.getLastColumn()-2).getDisplayValues()[0].some(Boolean))
+    throw new Error('「回報項目設定」表頭有額外欄位，請核對');
+  const byLabel={};
+  Object.keys(TYPES).forEach(t=>byLabel[TYPES[t].sheet]=t);
+  const seen={};
+  const rows=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,2).getDisplayValues():[];
+  rows.forEach((row,i)=>{
+    const name=String(row[0]||'').trim(),state=String(row[1]||'').trim();
+    if(!name&&!state)return;
+    const key=byLabel[name];
+    if(!key||seen[key]||!['開放','暫停'].includes(state))
+      throw new Error('「回報項目設定」第'+(i+2)+'列內容不正確；只可使用正式類別名稱及「開放／暫停」');
+    seen[key]=true;result[key]=state==='開放';
+  });
+  if(Object.keys(seen).length!==Object.keys(TYPES).length)
+    throw new Error('「回報項目設定」必須包含全部七個回報項目，每項一列');
+  return result;
+}
+function initReportGateSettings_(){
+  requireAdmin_();
+  const ss=sheet_();let sh=ss.getSheetByName(REPORT_GATE_TAB_);
+  if(sh){
+    reportGateStatus_();return {ok:true,created:false,url:ss.getUrl()};
+  }
+  sh=ss.insertSheet(REPORT_GATE_TAB_);
+  const rows=Object.keys(TYPES).map(t=>[TYPES[t].sheet,'開放']);
+  sh.getRange(1,1,1,2).setValues([REPORT_GATE_HEADERS_]);
+  sh.getRange(2,1,rows.length,2).setValues(rows);
+  const rule=SpreadsheetApp.newDataValidation()
+    .requireValueInList(['開放','暫停'],true).setAllowInvalid(false).build();
+  sh.getRange(2,2,rows.length,1).setDataValidation(rule);
+  sh.setFrozenRows(1);
+  sh.getRange('A1:B1').setFontWeight('bold').setBackground('#e6f1e8');
+  sh.autoResizeColumns(1,2);
+  return {ok:true,created:true,url:ss.getUrl()};
+}
+function adminInitializeReportGatePrompt(){
+  requireAdmin_();
+  const result=initReportGateSettings_();
+  SpreadsheetApp.getUi().alert('回報開關設定',
+    result.created?'已建立「回報項目設定」，七項預設全部開放。之後直接修改 B 欄「開放／暫停」。':
+      '「回報項目設定」已存在且格式正確。直接修改 B 欄即可；不會覆蓋你原本的設定。',
+    SpreadsheetApp.getUi().ButtonSet.OK);
+  return result;
+}
+
 function getOptions_() {
   const ss = sheet_();
   const sh = ss.getSheetByName('選項設定');
@@ -188,7 +250,7 @@ function getOptions_() {
   // Country is entered by the reporter; blank column A must not hide units.
   const options = rows.filter(r => String(r[1]||'').trim() && String(r[2]||'').trim())
     .map(r => ({country:String(r[0]||'').trim(),unit:String(r[1]).trim(),district:String(r[2]).trim()}));
-  return {ok:true,options};
+  return {ok:true,options,reportEnabled:reportGateStatus_()};
 }
 function validateCleanPeriod_(p){
   const month=String(p.lunarMonth||'').trim(),day=String(p.lunarDay||'').trim();
@@ -301,6 +363,9 @@ function submit_(p) {
   const lock=LockService.getScriptLock();lock.waitLock(30000);
   const created=[];
   try {
+    // Must check inside the write lock to prevent accepting a stale already-open form.
+    if(reportGateStatus_()[p.type]!==true)
+      throw new Error('「'+TYPES[p.type].sheet+'」目前暫停回報，請聯絡管理員');
     const submittedAt=new Date(),spec=TYPES[p.type],
       sh=reportSheet_(p.type,reportYear_(submittedAt)),id=Utilities.getUuid();
     const files=storePhotos_(p.files||[],id,created);
@@ -323,6 +388,7 @@ function setupSheets() {
   changeSheet_();
   auditSheet_();
   const ss = sheet_();
+  initReportGateSettings_();
   let options = ss.getSheetByName('選項設定');
   if (!options) options = ss.insertSheet('選項設定');
   if (options.getLastRow() === 0) options.appendRow(['國別','單位','區別']);
@@ -797,6 +863,7 @@ function onOpen(e){
     .addSeparator()
     .addItem('審核修改／取消申請…','adminReviewPending')
     .addItem('成績、索引與照片健檢…','adminIntegrityCheckPrompt')
+    .addItem('建立／檢查回報項目開關…','adminInitializeReportGatePrompt')
     .addItem('清空測試成績（正式啟用前）…','adminResetTestDataPrompt')
     .addItem('公堂進階班新增堂次欄（先備份）…','adminMigratePublicClassSessionsPrompt')
     .addItem('將舊六張原始回報按年度歸檔…','adminMigrateRawByYearPrompt')
