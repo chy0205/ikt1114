@@ -47,7 +47,7 @@ textarea{width:100%;font:inherit;font-size:16px;padding:12px 14px;border:1px sol
 <button type="button" class="tab-button" id="tabReport" role="tab" aria-selected="true" aria-controls="reportPanel">新增成績回報</button>
 <button type="button" class="tab-button" id="tabLookup" role="tab" aria-selected="false" aria-controls="lookupPanel">查詢／申請修改</button>
 <button type="button" class="tab-button" id="tabRegional" role="tab" aria-selected="false" aria-controls="regionalPanel">區域負責人查詢</button>
-</div><div id="reportPanel" role="tabpanel"><div class="notice"><strong>連續回報同一區域</strong>只要選好一次回報類別、國家、單位及區域；每筆成功送出後，保留這些選擇，只清空該筆明細與照片，直接填下一筆。每筆均獨立回報，請保存每筆憑證。</div><div class="progress-wrap" aria-label="填報進度"><div class="progress-top"><span id="stepName">步驟 1／3：選擇回報類別</span><span id="stepPercent">0%</span></div><div class="progress-track"><div id="progressBar" class="progress-bar"></div></div></div><form id="form"><div id="typeHelp" class="helper">選擇回報類別後，會依序顯示需要填寫的資料。</div><div class="field"><label for="type">回報類別 *</label><select id="type" required><option value="">請選擇回報類別</option><option value="personal">個人渡眾回報</option><option value="family">家堂渡眾回報</option><option value="public">公堂渡眾回報</option><option value="personalClass">個人成全進階班回報</option><option value="publicClass">公堂進階班回報</option><option value="temple">成全安堂完成回報</option><option value="cleanTemple">莊嚴淨土（佛堂整潔）回報</option></select></div><div id="dynamic"></div><p id="ipCountryHint" class="hint" aria-live="polite">國家自行輸入；單位列出全部選項，不受國家限制。區域依單位選擇，例：馬來西亞／中和／中和001。</p><button id="submit" type="submit">填寫完成，檢查回報資料</button>
+</div><div id="reportPanel" role="tabpanel"><div class="notice"><strong>連續回報同一區域</strong>只要選好一次回報類別、國家、單位及區域；每筆成功送出後，保留這些選擇，只清空該筆明細與照片，直接填下一筆。每筆均獨立回報，請保存每筆憑證。</div><div class="progress-wrap" aria-label="填報進度"><div class="progress-top"><span id="stepName">步驟 1／3：選擇回報類別</span><span id="stepPercent">0%</span></div><div class="progress-track"><div id="progressBar" class="progress-bar"></div></div></div><form id="form"><div id="typeHelp" class="helper">選擇回報類別後，會依序顯示需要填寫的資料。</div><div class="field"><label for="type">回報類別 *</label><select id="type" required><option value="">請選擇回報類別</option><option value="personal">個人渡眾回報</option><option value="family">家堂渡眾回報</option><option value="public">公堂渡眾回報</option><option value="personalClass">個人成全進階班回報</option><option value="publicClass">公堂進階班回報</option><option value="temple">成全安堂完成回報</option><option value="cleanTemple">莊嚴淨土（佛堂整潔）回報</option></select></div><div id="reportPauseReasons" class="notice hidden" role="status" aria-live="polite"></div><div id="dynamic"></div><p id="ipCountryHint" class="hint" aria-live="polite">國家自行輸入；單位列出全部選項，不受國家限制。區域依單位選擇，例：馬來西亞／中和／中和001。</p><button id="submit" type="submit">填寫完成，檢查回報資料</button>
 <div id="reportReview" class="lookup-card hidden" aria-live="polite">
   <h3 style="margin:0 0 8px">第二次確認：請逐項檢查</h3>
   <p class="muted-note">下方內容尚未送出。請確認姓名、區域、班別、人數、日期及照片都正確；有錯誤請按「返回修改」。</p>
@@ -188,6 +188,7 @@ const LABEL = {country:'國家',unit:'單位',district:'區域',reporterName:'�
 let options = [];
 let optionsReady = false;
 let reportEnabled = null; // null before current settings have been fetched
+let reportGateDetails = null;
 const el = id => document.getElementById(id);
 const form = el('form');
 const submitButton = el('submit');
@@ -338,6 +339,27 @@ function validateCountryChoice_(){
   el('ipCountryHint').textContent='國家可自行輸入，不限制對應單位；請從完整單位清單選擇，再選所屬區域。';
   return valid;
 }
+function pausedReportReason_(type){
+  return String(reportGateDetails?.[type]?.reason||'此項目目前暫停回報，詳情請洽管理員');
+}
+function renderPausedReportReasons_(){
+  const node=el('reportPauseReasons');
+  node.replaceChildren();
+  if(!reportGateDetails){node.classList.add('hidden');return;}
+  const paused=[...typeField.options].filter(option=>option.value&&reportEnabled?.[option.value]===false);
+  if(!paused.length){node.classList.add('hidden');return;}
+  const heading=document.createElement('strong');heading.textContent='以下項目目前暫停回報：';
+  node.append(heading);
+  const list=document.createElement('ul');list.style.margin='8px 0 0';list.style.paddingLeft='22px';
+  paused.forEach(option=>{
+    const li=document.createElement('li');
+    li.style.marginBottom='6px';
+    li.textContent=(option.dataset.originalLabel||option.textContent.replace(/（暫停回報）$/,''))+'：'+pausedReportReason_(option.value);
+    list.append(li);
+  });
+  node.append(list);
+  node.classList.remove('hidden');
+}
 function applyReportGateOptions_(){
   // Keep options in the DOM for old report lookups; disabled options cannot be selected.
   for(const option of typeField.options){
@@ -352,6 +374,7 @@ function applyReportGateOptions_(){
     typeField.value='';
     closeReportReview_();
   }
+  renderPausedReportReasons_();
 }
 function typeReportingOpen_(){
   return reportEnabled!==null&&reportEnabled[typeField.value]===true;
@@ -404,6 +427,7 @@ async function loadOptions(){
     if(!data.ok)throw Error(data.error||'選項載入失敗');
     options=Array.isArray(data.options)?data.options:[];
     reportEnabled=(data.reportEnabled&&typeof data.reportEnabled==='object')?data.reportEnabled:null;
+    reportGateDetails=(data.reportGateDetails&&typeof data.reportGateDetails==='object')?data.reportGateDetails:null;
     optionsReady=options.some(o=>o.unit&&o.district);
     applyReportGateOptions_();
     renderType();
@@ -412,6 +436,7 @@ async function loadOptions(){
   } catch(e) {
     optionsReady=false;
     reportEnabled=null;
+    reportGateDetails=null;
     applyReportGateOptions_();
     el('status').className='status error';
     el('status').textContent='無法載入單位／區域選項。請檢查網路、Apps Script 部署及「選項設定」B、C 欄，重新整理後再試：'+e.message;
@@ -523,7 +548,7 @@ el('reviewSend').addEventListener('click',async()=>{
   const snapshot=reviewSnapshot;
   if(reportEnabled?.[snapshot.type]!==true){
     closeReportReview_();
-    statusMessage('status','此回報項目目前暫停回報，請重新整理頁面查看最新狀態。',true);
+    statusMessage('status','此回報項目目前暫停回報。原因：'+pausedReportReason_(snapshot.type),true);
     return;
   }
   reportingInFlight=true;
