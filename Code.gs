@@ -680,6 +680,105 @@ function validateChangeFields_(type,p){
   const list=getOptions_().options;
   if(!list.some(x=>x.unit===p.unit&&x.district===p.district))throw new Error('單位或區域不在設定名單內');
 }
+/**
+ * 原始回報依 UUID 標註狀態，不更動任何回報欄位／照片或結算資料。
+ * 回報編號 A 欄顯示狀態註解，整列上色，且與「回報索引／修改申請」同步。
+ * 註解使用專屬標記，保留原有使用者註解（若存在）。
+ */
+const REPORT_STATUS_NOTE_START_='【系統回報狀態】';
+const REPORT_STATUS_NOTE_END_='【系統狀態結束】';
+function reportStatusState_(id,indexStatus,pendingMap){
+  if(indexStatus==='已取消')return '已取消';
+  if(pendingMap&&pendingMap[id])return '待審核';
+  return '已回報';
+}
+function reportStatusNote_(state,reason){
+  return state==='已取消'?'已取消回報，不列入有效成績':state==='待審核'?
+    ('修改／取消申請待審核，原回報目前仍有效'+(reason?'；申請類別：'+reason:'')):'';
+}
+function paintReportStatus_(report,state,reason){
+  if(!report)return;
+  const cell=report.sheet.getRange(report.row,1);
+  const oldNote=String(cell.getNote()||'');
+  const expression=new RegExp('\\n?'+REPORT_STATUS_NOTE_START_+'[\\s\\S]*?'+REPORT_STATUS_NOTE_END_+'\\n?','g');
+  const extra=oldNote.replace(expression,'').trim();
+  const message=reportStatusNote_(state,reason);
+  if(state==='已回報'){
+    // 只復原先前由本功能著色的回報；不覆蓋一般回報原本的格式。
+    if(oldNote.includes(REPORT_STATUS_NOTE_START_))
+      report.sheet.getRange(report.row,1,1,headersFor_(report.type).length)
+        .setBackground('#ffffff').setFontColor('#203c31');
+    cell.setNote(extra||null);
+    return;
+  }
+  const note=REPORT_STATUS_NOTE_START_+'\n'+message+'\n'+REPORT_STATUS_NOTE_END_;
+  cell.setNote(extra?extra+'\n'+note:note);
+  const range=report.sheet.getRange(report.row,1,1,headersFor_(report.type).length);
+  range.setBackground(state==='已取消'?'#f4d9dd':'#fff1b8')
+    .setFontColor(state==='已取消'?'#8d333e':'#6d5200');
+  cell.setFontWeight('bold');
+}
+function markReportStatus_(type,id,state,reason){
+  const report=findReport_(type,id);
+  if(!report)throw new Error('狀態標註找不到原始回報：'+id);
+  report.type=type;
+  paintReportStatus_(report,state,reason);
+}
+/** 回報已成功寫入後，標註失敗只記錄錯誤，不要求使用者再次提交以免重複。 */
+function markReportStatusSafely_(type,id,state,reason){
+  try{markReportStatus_(type,id,state,reason);}
+  catch(err){Logger.log('回報狀態標註待補同步 '+id+'：'+String(err.message||err));}
+}
+/**
+ * 管理員修復、回填已存在資料的顏色與註解。
+ * 先核對所有相關表，再逐筆更新，來源資料不變。
+ */
+function syncAllReportStatusColors(){
+  requireAdmin_();
+  const lock=LockService.getScriptLock();lock.waitLock(30000);
+  try{
+    const ss=sheet_(),index=indexSheet_(),changes=changeSheet_(),statusById={},pending={};
+    if(index.getLastRow()>1)index.getRange(2,1,index.getLastRow()-1,5).getValues()
+      .forEach(r=>{if(r[0])statusById[String(r[0])]={type:String(r[1]),status:String(r[4])};});
+    if(changes.getLastRow()>1)changes.getRange(2,1,changes.getLastRow()-1,9).getValues()
+      .forEach(r=>{
+        if(r[1]&&String(r[8])==='待審核')pending[String(r[1])]=
+          String(r[2])==='cancel'?'取消':'修改';
+      });
+    const tasks=[],seen={};
+    Object.keys(TYPES).forEach(type=>reportSheets_(type).forEach(sh=>{
+      if(sh.getLastRow()<2)return;
+      ensureSchema_(sh,type);
+      const ids=sh.getRange(2,1,sh.getLastRow()-1,1).getValues();
+      ids.forEach((r,i)=>{
+        const id=String(r[0]||'').trim();
+        if(!id)return;
+        if(seen[id])throw new Error('回報編號重複，停止補同步：'+id);
+        seen[id]=true;
+        const known=statusById[id];
+        if(known&&known.type!==type)
+          throw new Error('回報索引的類別與原始資料不符：'+id);
+        tasks.push({id,type,report:{type,sheet:sh,row:i+2},state:reportStatusState_(id,known?known.status:'',pending),
+          reason:pending[id]||''});
+      });
+    }));
+    tasks.forEach(t=>paintReportStatus_(t.report,t.state,t.reason));
+    return {ok:true,checked:tasks.length,canceled:tasks.filter(t=>t.state==='已取消').length,
+      pending:tasks.filter(t=>t.state==='待審核').length};
+  }finally{lock.releaseLock();}
+}
+function adminSyncReportStatusColorsPrompt(){
+  requireAdmin_();
+  const ui=SpreadsheetApp.getUi();
+  if(ui.alert('同步原始回報狀態顏色',
+    '將以回報編號核對「回報索引」及「修改申請」，把已取消回報標為灰紅色、待審核標為黃色；不修改成績、照片及領獎資料。確定同步？',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const result=syncAllReportStatusColors();
+  ui.alert('狀態標註完成','檢查 '+result.checked+' 筆，已取消 '+result.canceled+
+    ' 筆、待審核 '+result.pending+' 筆。',ui.ButtonSet.OK);
+  return result;
+}
+
 function requestChange_(p){
   const rec=checkAccess_(p),type=String(rec.values[1]),id=String(rec.values[0]);
   if(String(rec.values[4])==='已取消')throw new Error('已取消的回報不可申請修改');
@@ -700,6 +799,7 @@ function requestChange_(p){
     const requestId=Utilities.getUuid();
     changeSheet_().appendRow([requestId,id,action,Number(latest.values[5]),JSON.stringify(report.values),
       JSON.stringify(patch),safeText_(reason),'[]','待審核',new Date(),'','','']);
+    markReportStatusSafely_(type,id,'待審核',action==='cancel'?'取消':'修改');
     return {ok:true,requestId,status:'待審核'};
   }finally{lock.releaseLock();}
 }
@@ -777,6 +877,7 @@ function reviewChangeRequest(requestId,decision,note){
     if(decision==='approve'&&(String(r[2])==='cancel'||Object.keys(patches).length))
       awardApprovedChange_(String(r[1]),String(idx.values[1]),
         String(r[2]),report.values,after);
+    markReportStatusSafely_(String(idx.values[1]),String(r[1]),status);
     return {ok:true,requestId,status:decision==='approve'?'已核准':'已拒絕'};
   }finally{lock.releaseLock();}
 }
@@ -887,6 +988,7 @@ function onOpen(e){
     .addItem('重設回報查詢密碼…','resetLookupPasswordSelected')
     .addSeparator()
     .addItem('審核修改／取消申請…','adminReviewPending')
+    .addItem('同步原始回報狀態顏色…','adminSyncReportStatusColorsPrompt')
     .addItem('成績、索引與照片健檢…','adminIntegrityCheckPrompt')
     .addItem('建立／檢查回報項目開關…','adminInitializeReportGatePrompt')
     .addItem('清空測試成績（正式啟用前）…','adminResetTestDataPrompt')
@@ -1590,6 +1692,7 @@ function regionalChangeRequest_(p){
       changeSheet_().appendRow([requestId,id,changeType,Number(idx.values[5]),JSON.stringify(f),
         JSON.stringify(patch),safeText_('[區域負責人'+(changeType==='cancel'?'取消':'修改')+'申請] '+reason),
         JSON.stringify(replacementUrls),'待審核',new Date(),'','','']);
+      markReportStatusSafely_(type,id,'待審核',changeType==='cancel'?'取消':'修改');
       return {ok:true,requestId,status:'待審核',pendingPhotos:replacementUrls.length};
     }catch(err){
       created.forEach(file=>{try{file.setTrashed(true);}catch(ignore){}});
