@@ -733,11 +733,16 @@ function markReportStatusSafely_(type,id,state,reason){
  * 管理員修復、回填已存在資料的顏色與註解。
  * 先核對所有相關表，再逐筆更新，來源資料不變。
  */
+/**
+ * 批次同步：每個來源工作表至多一次抓取 UUID 與 A 欄註解，
+ * 只操作需標示／先前曾標色的資料列；按顏色使用 RangeList 批次上色。
+ * 其他正常回報不會逐筆呼叫 Spreadsheet API。
+ */
 function syncAllReportStatusColors(){
   requireAdmin_();
   const lock=LockService.getScriptLock();lock.waitLock(30000);
   try{
-    const ss=sheet_(),index=indexSheet_(),changes=changeSheet_(),statusById={},pending={};
+    const index=indexSheet_(),changes=changeSheet_(),statusById={},pending={};
     if(index.getLastRow()>1)index.getRange(2,1,index.getLastRow()-1,5).getValues()
       .forEach(r=>{if(r[0])statusById[String(r[0])]={type:String(r[1]),status:String(r[4])};});
     if(changes.getLastRow()>1)changes.getRange(2,1,changes.getLastRow()-1,9).getValues()
@@ -745,27 +750,63 @@ function syncAllReportStatusColors(){
         if(r[1]&&String(r[8])==='待審核')pending[String(r[1])]=
           String(r[2])==='cancel'?'取消':'修改';
       });
-    const tasks=[],seen={};
+    const jobs=[],seen={};
     Object.keys(TYPES).forEach(type=>reportSheets_(type).forEach(sh=>{
-      if(sh.getLastRow()<2)return;
+      const last=sh.getLastRow();if(last<2)return;
       ensureSchema_(sh,type);
-      const ids=sh.getRange(2,1,sh.getLastRow()-1,1).getValues();
+      const ids=sh.getRange(2,1,last-1,1).getValues();
+      const selections={pending:[],canceled:[],restore:[]};
+      const notes=sh.getRange(2,1,last-1,1).getNotes();
+      const noteUpdates=[];
+      const suffix=headersFor_(type).length;
+      const e=new RegExp('\\n?'+REPORT_STATUS_NOTE_START_+'[\\s\\S]*?'+REPORT_STATUS_NOTE_END_+'\\n?','g');
       ids.forEach((r,i)=>{
-        const id=String(r[0]||'').trim();
-        if(!id)return;
+        const id=String(r[0]||'').trim();if(!id)return;
         if(seen[id])throw new Error('回報編號重複，停止補同步：'+id);
         seen[id]=true;
         const known=statusById[id];
-        if(known&&known.type!==type)
-          throw new Error('回報索引的類別與原始資料不符：'+id);
-        tasks.push({id,type,report:{type,sheet:sh,row:i+2},state:reportStatusState_(id,known?known.status:'',pending),
-          reason:pending[id]||''});
+        if(known&&known.type!==type)throw new Error('回報索引類別不符：'+id);
+        const state=reportStatusState_(id,known?known.status:'',pending);
+        const oldNote=String(notes[i][0]||'');
+        const hadSystemNote=oldNote.includes(REPORT_STATUS_NOTE_START_);
+        const extra=oldNote.replace(e,'').trim();
+        const message=reportStatusNote_(state,pending[id]||'');
+        if(state==='已回報'&&!hadSystemNote)return;
+        const note=message?(extra?extra+'\n':'')+REPORT_STATUS_NOTE_START_+'\n'+message+'\n'+REPORT_STATUS_NOTE_END_:extra;
+        if(note!==oldNote)noteUpdates.push({row:i+2,text:note});
+        const color=state==='已取消'?'canceled':state==='待審核'?'pending':'restore';
+        selections[color].push('A'+(i+2)+':'+columnLetter_(suffix)+(i+2));
       });
+      jobs.push({sh,selections,noteUpdates});
     }));
-    tasks.forEach(t=>paintReportStatus_(t.report,t.state,t.reason));
-    return {ok:true,checked:tasks.length,canceled:tasks.filter(t=>t.state==='已取消').length,
-      pending:tasks.filter(t=>t.state==='待審核').length};
+    let colored=0;
+    jobs.forEach(job=>{
+      const sh=job.sh;
+      for(const [name,bg,fg] of [
+        ['pending','#fff1b8','#6d5200'],
+        ['canceled','#f4d9dd','#8d333e'],
+        ['restore','#ffffff','#203c31']]){
+        // RangeList can color multiple noncontiguous rows in a single service call.
+        const ranges=job.selections[name];
+        for(let i=0;i<ranges.length;i+=300){
+          sh.getRangeList(ranges.slice(i,i+300)).setBackground(bg).setFontColor(fg);
+        }
+        colored+=ranges.length;
+      }
+      // Only changed A-column notes are written, not all existing notes.
+      job.noteUpdates.forEach(change=>{
+        sh.getRange(change.row,1).setNote(change.text||null);
+      });
+    });
+    return {ok:true,checked:Object.keys(seen).length,colored,
+      canceled:jobs.reduce((n,j)=>n+j.selections.canceled.length,0),
+      pending:jobs.reduce((n,j)=>n+j.selections.pending.length,0)};
   }finally{lock.releaseLock();}
+}
+function columnLetter_(column){
+  let result='';
+  while(column>0){column--;result=String.fromCharCode(65+column%26)+result;column=Math.floor(column/26);}
+  return result;
 }
 function adminSyncReportStatusColorsPrompt(){
   requireAdmin_();
