@@ -190,7 +190,7 @@ function reportFields_(type){
 }
 function isPersonalClassDate_(key){return /^classDate(?:[1-9]|10)$/.test(key);}
 const TYPE_LABELS={personal:{eventDate:'辦道日期',count:'此次渡眾人數',files:'上傳求道卡'},family:{temple:'佛堂堂號',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},public:{temple:'公堂堂號',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},personalClass:{eventDate:'上課日期',files:'上傳上課出席表'},publicClass:{temple:'公堂堂號',session:'已完成堂次',count:'累計已達標班員人數',files:'上傳上課出席表'},temple:{eventDate:'正式安堂日期',files:'上傳安堂當天照片（佛堂須入鏡）'},cleanTemple:{temple:'佛堂堂號',lunarMonth:'農曆年月',lunarDay:'農曆回報日',eventDate:'實際整理日期',files:'上傳整理後佛堂周圍的照片'}};
-const TYPE_HELP={personal:'每次個人渡眾回報都需要附上求道卡。',family:'獲獎結算時，需提供辦道簿供核實；可先選擇上傳照片。',public:'公堂渡眾需填寫姓名與區域；辦道簿可先上傳，結算時仍須核實。',personalClass:'依班別一次填齊上課日期與照片：禮行6堂、義理8堂、仁德10堂。照片依預覽順序對應每堂。',publicClass:'請先選擇已完成堂次，再填寫同一公堂、同一班別截至該堂次累計已達標的班員人數（不是本次新增人數）。禮行滿6堂、義理滿8堂、仁德滿10堂，且累計達10人，才可領獎；相同人數不要重複加總。請上傳進階班出席表。',temple:'必須已正式完成安堂，並上傳佛堂入鏡的當天照片。',cleanTemple:'同一佛堂在同一農曆月份回報兩次即可，不限定初一或十五。兩筆須有不同的實際整理日期，並上傳整理照片。'};
+const TYPE_HELP={personal:'每次個人渡眾回報都需要附上求道卡。',family:'獲獎結算時，需提供辦道簿供核實；可先選擇上傳照片。',public:'公堂渡眾需填寫姓名與區域；辦道簿可先上傳，結算時仍須核實。',personalClass:'依班別一次填齊上課日期與照片：禮行6堂、義理8堂、仁德10堂。同一天最多4堂，照片依預覽順序對應每堂。',publicClass:'請先選擇已完成堂次，再填寫同一公堂、同一班別截至該堂次累計已達標的班員人數（不是本次新增人數）。禮行滿6堂、義理滿8堂、仁德滿10堂，且累計達10人，才可領獎；相同人數不要重複加總。請上傳進階班出席表。',temple:'必須已正式完成安堂，並上傳佛堂入鏡的當天照片。',cleanTemple:'同一佛堂在同一農曆月份回報兩次即可，不限定初一或十五。兩筆須有不同的實際整理日期，並上傳整理照片。'};
 const LABEL = {country:'國家',unit:'單位',district:'區域',reporterName:'回報人姓名',guide:'引師姓名',
   temple:'佛堂／公堂堂號',host:'壇主姓名',mentor:'成全者姓名',student:'班員姓名(一次請填寫一位)',
   eventDate:'辦道／上課／正式安堂日期',count:'渡眾／達標人數',classType:'進階班類別',
@@ -521,6 +521,20 @@ function openReportReview_(){
   const dateKeys=type==='personalClass'?personalClassDateKeys_():['eventDate'];
   for(const key of dateKeys)if(el(key)&&!validateFourDigitDate(el(key))){
     el(key).reportValidity();return;
+  }
+  if(type==='personalClass'){
+    const counts={};
+    for(const key of dateKeys){
+      const input=el(key),date=String(input?.value||'').trim();
+      if(!date)continue;
+      counts[date]=(counts[date]||0)+1;
+      if(counts[date]>4){
+        input.setCustomValidity('同一天最多只能上4堂課；'+date+' 已超過4堂');
+        input.reportValidity();
+        return;
+      }
+    }
+    for(const key of dateKeys)el(key)?.setCustomValidity('');
   }
   if(!validateCountryChoice_()){
     el('country').reportValidity();return;
