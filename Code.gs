@@ -442,14 +442,13 @@ function submitPersonalClassSix_(p){
     if(!gate||!gate.enabled)throw new Error('「個人成全進階班」目前暫停回報。原因：'+(gate&&gate.reason||REPORT_GATE_DEFAULT_REASON_));
     // 舊回報與目前年度均須檢查，避免同一成全者／班員／班別／堂次重複計算。
     const requested=new Set(rows.map(row=>String(row.session)));
+    const canceled={},idx=indexSheet_();
+    if(idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues()
+      .forEach(r=>{if(r[0])canceled[String(r[0])]=String(r[4])==='已取消';});
     for(const previousSheet of reportSheets_('personalClass')){
       if(previousSheet.getLastRow()<2)continue;
       ensureSchema_(previousSheet,'personalClass');
       const data=previousSheet.getRange(2,4,previousSheet.getLastRow()-1,TYPES.personalClass.fields.length).getDisplayValues();
-      const canceled={};
-      const idx=indexSheet_();
-      if(idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues()
-        .forEach(r=>{if(r[0])canceled[String(r[0])]=String(r[4])==='已取消';});
       const ids=previousSheet.getRange(2,1,previousSheet.getLastRow()-1,1).getDisplayValues();
       data.forEach((v,i)=>{
         if(canceled[String(ids[i][0])])return;
@@ -468,7 +467,7 @@ function submitPersonalClassSix_(p){
       prepared.push({id,pass,session:start+i,date:dates[i],
         row:rowFor_('personalClass',rows[i],id,urls,when)});
     }
-    const idx=indexSheet_(),last=dest.getLastRow(),lastIndex=idx.getLastRow();
+    const last=dest.getLastRow(),lastIndex=idx.getLastRow();
     if(dest.getMaxRows()<last+6)dest.insertRowsAfter(dest.getMaxRows(),last+6-dest.getMaxRows());
     if(idx.getMaxRows()<lastIndex+6)idx.insertRowsAfter(idx.getMaxRows(),lastIndex+6-idx.getMaxRows());
     dest.getRange(last+1,1,6,headersFor_('personalClass').length)
