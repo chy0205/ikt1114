@@ -259,6 +259,14 @@ function field(key) {
     const hint=document.createElement('p');hint.className='hint';
     hint.textContent='請填實際農曆年份與月份；閏月填「閏」。不必選初一或十五，同一月須有兩次不同日期的回報。';outer.append(hint);
   }
+  if(key==='sessionStart'){
+    input.addEventListener('change',()=>{
+      PERSONAL_SIX_DATE_KEYS.forEach((dateKey,i)=>{
+        const label=el('wrap-'+dateKey)?.querySelector('label');
+        if(label)label.textContent='第'+(Number(input.value||1)+i)+'堂上課日期 *';
+      });
+    });
+  }
   if(key==='files') {
     const hint=document.createElement('div');hint.className='hint';
     hint.textContent=typeField.value==='personalClass'?'一次選取六張照片，預覽的第1～6張分別對應六個上課日期；每張不超過5MB。':'最多 5 張，每張不超過 5MB；請確認照片清晰並避免拍到無關資料。';outer.append(hint);
@@ -267,11 +275,11 @@ function field(key) {
       preview.replaceChildren();const files=[...input.files],total=files.reduce((a,f)=>a+f.size,0);
       const photoError=typeField.value==='personalClass'&&files.length!==6?'個人進階班必須一次上傳剛好六張照片':files.length>5&&typeField.value!=='personalClass'?'最多只能上傳 5 張照片':files.some(f=>f.size>5*1024*1024)?'單張照片不能超過 5MB':files.some(f=>!['image/jpeg','image/png','image/webp','image/heic','image/heif'].includes(f.type))?'包含不支援的照片格式':'';
       input.setCustomValidity(photoError);
-      for(const file of files){
+      for(const [index,file] of files.entries()){
         const item=document.createElement('div');item.className='preview-item';
         const img=document.createElement('img');img.alt='照片預覽';
         if(file.type.startsWith('image/')){const url=URL.createObjectURL(file);img.src=url;img.onload=()=>URL.revokeObjectURL(url);}
-        const name=document.createElement('span');name.textContent=file.name;item.append(img,name);preview.append(item);
+        const name=document.createElement('span');name.textContent=(typeField.value==='personalClass'?'第'+(Number(el('sessionStart')?.value||1)+index)+'堂：':'')+file.name;item.append(img,name);preview.append(item);
       }
       hint.textContent=photoError||('已選擇 '+files.length+' 張，總大小約 '+(total/1024/1024).toFixed(1)+' MB（每張上限 5MB）');
     });
@@ -469,9 +477,9 @@ function clearNextReportDetails_(){
   const first=spec.find(k=>!['country','unit','district','files'].includes(k));
   el(first)?.focus();
 }
-function showSuccessfulReceipts_(id,password){
+function showSuccessfulReceipts_(id,password,description=''){
   successfulCount++;
-  successfulReceipts.push('第 '+successfulCount+' 筆｜回報編號：'+id+'\n查詢密碼：'+(password||'後端未提供，請聯絡管理員'));
+  successfulReceipts.push('第 '+successfulCount+' 筆'+(description?'｜'+description:'')+'｜回報編號：'+id+'\n查詢密碼：'+(password||'後端未提供，請聯絡管理員'));
   el('accessReceipt').classList.remove('hidden');
   el('successCount').textContent=String(successfulCount);
   el('accessText').textContent=successfulReceipts.join('\n\n');
@@ -497,7 +505,7 @@ function reportSummary_(type,values,files){
     const node=el(key);
     lines.push([displayLabel(key),node?.tagName==='SELECT'?node.selectedOptions[0]?.textContent:values[key]]);
   }
-  lines.push(['照片',files.length+' 張'+(files.length?'：\n'+files.map(f=>f.name).join('\n'):'')]);
+  lines.push(['照片',files.length+' 張'+(files.length?'：\n'+files.map((f,i)=>type==='personalClass'?'第'+(Number(values.sessionStart||1)+i)+'堂：'+f.name:f.name).join('\n'):'')]);
   return lines;
 }
 function openReportReview_(){
@@ -586,7 +594,7 @@ el('reviewSend').addEventListener('click',async()=>{
     status.className='status success';
     if(snapshot.type==='personalClass'){
       if(!Array.isArray(data.receipts)||data.receipts.length!==6)throw new Error('後端未完整回傳六筆回報憑證，請聯絡管理員確認');
-      data.receipts.forEach(x=>showSuccessfulReceipts_(x.id,x.lookupPassword));
+      data.receipts.forEach(x=>showSuccessfulReceipts_(x.id,x.lookupPassword,'第'+x.session+'堂 '+x.eventDate));
       status.textContent='六堂課已成功回報，系統各自保留六筆堂次與照片。請立即複製下方全部六筆查詢憑證。';
       closeReportReview_();clearNextReportDetails_();return;
     }
