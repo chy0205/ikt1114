@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-date-review-colors-20261222-v11';
+const API_BUILD='personal-class-fast-photo-upload-20261222-v12';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -285,7 +285,7 @@ function validateCleanPeriod_(p){
   // Legacy 初一／十五 records remain valid; new reports use a neutral marker.
   if(!['初一','十五','不限日期'].includes(day))throw new Error('整潔回報日期註記無效');
 }
-function validate_(p) {
+function validate_(p,knownOptions) {
   const spec = TYPES[p.type];
   if (!spec) throw new Error('無效的回報類別');
   for (const key of spec.fields) if (p[key] === undefined || p[key] === null || String(p[key]).trim() === '') throw new Error('缺少必填欄位：' + key);
@@ -301,7 +301,7 @@ function validate_(p) {
     if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(f.mimeType)) throw new Error('僅接受照片檔案');
     if (!f.data || f.data.length > Math.ceil(CONFIG.MAX_FILE_BYTES * 4 / 3) + 100) throw new Error('照片過大或內容無效');
   });
-  const opts = getOptions_().options;
+  const opts = knownOptions || getOptions_().options;
   // Country is free text: only the authorized unit/district pair comes from options.
   if (!opts.some(o => o.unit === p.unit && (!spec.fields.includes('district') || o.district === p.district)))
     throw new Error('單位或區域不在選項設定內');
@@ -345,7 +345,16 @@ function authorizeServices(){
   Logger.log(JSON.stringify(result));
   return result;
 }
-function storePhotos_(files,reportId,created){
+function photosFolder_(){
+  try{return DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);}
+  catch(err){
+    const message=String(err&&err.message||err);
+    if(/permission|authorization|權限|授權|scope/i.test(message))
+      throw new Error('照片上傳尚未取得 Google Drive 權限；請管理員在 Apps Script 編輯器執行 authorizeServices() 並完成授權，再重新部署。');
+    throw err;
+  }
+}
+function storePhotos_(files,reportId,created,existingFolder){
   const list=files||[];
   if(!list.length)return [];
   if(!Array.isArray(list)||list.length>CONFIG.MAX_FILES)throw new Error('照片張數不符合限制');
@@ -353,14 +362,7 @@ function storePhotos_(files,reportId,created){
     'image/jpeg':'jpg','image/png':'png','image/webp':'webp',
     'image/heic':'heic','image/heif':'heif'
   };
-  let folder;
-  try{folder=DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);}
-  catch(err){
-    const message=String(err&&err.message||err);
-    if(/permission|authorization|權限|授權|scope/i.test(message))
-      throw new Error('照片上傳尚未取得 Google Drive 權限；請管理員在 Apps Script 編輯器執行 authorizeServices() 並完成授權，再重新部署。');
-    throw err;
-  }
+  const folder=existingFolder||photosFolder_();
   const urls=[];
   try{
     list.forEach(function(file,index){
@@ -455,7 +457,9 @@ function submitPersonalClassBatch_(p){
     classType:p.classType,mentor:p.mentor,student:p.student,
     eventDate:String(date),session:i+1,files:[files[i]]
   }));
-  rows.forEach(row=>validate_(row));
+  // 只讀取一次單位／區域設定；不要為每堂課重複掃描試算表。
+  const availableOptions=getOptions_().options;
+  rows.forEach(row=>validate_(row,availableOptions));
   requireSecuritySetup_();
   const lock=LockService.getScriptLock();lock.waitLock(30000);
   const created=[];
@@ -485,10 +489,10 @@ function submitPersonalClassBatch_(p){
       });
     }
     const when=new Date(),dest=reportSheet_('personalClass',reportYear_(when));
-    const prepared=[];
+    const prepared=[],photoFolder=photosFolder_();
     for(let i=0;i<count;i++){
       const id=Utilities.getUuid(),pass=issueSecret_();
-      const urls=storePhotos_([files[i]],id,created);
+      const urls=storePhotos_([files[i]],id,created,photoFolder);
       prepared.push({id,pass,session:i+1,date:dates[i],
         row:rowFor_('personalClass',rows[i],id,urls,when)});
     }
