@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-same-day-sessions-20261222-v9';
+const API_BUILD='personal-class-max-four-per-day-20261222-v10';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -425,7 +425,13 @@ function submitPersonalClassBatch_(p){
   const dates=p.dates,files=p.files;
   if(!Array.isArray(dates)||dates.length!==count||!Array.isArray(files)||files.length!==count)
     throw new Error(p.classType+'必須填寫'+count+'堂上課日期及上傳'+count+'張對應照片');
-  // 同一天可有多堂不同堂次；上課日期可相同，唯每堂仍必須各自填寫並附照片。
+  // 同日最多四堂，允許不同堂次同日；第五堂起拒絕。
+  const byDate={};
+  dates.forEach(date=>{
+    const day=String(date||'').trim();
+    byDate[day]=(byDate[day]||0)+1;
+    if(day&&byDate[day]>4)throw new Error('上課日期 '+day+' 已填超過4堂；同一天最多只能填4堂，請修正日期');
+  });
   const rows=dates.map((date,i)=>({
     type:'personalClass',country:p.country,unit:p.unit,district:p.district,
     classType:p.classType,mentor:p.mentor,student:p.student,
