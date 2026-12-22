@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-max-four-per-day-20261222-v10';
+const API_BUILD='personal-class-date-review-colors-20261222-v11';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -417,6 +417,25 @@ function submit_(p) {
  * 每堂仍建立一筆獨立回報／UUID／查詢密碼，並於單次 HTTP 回應列出六筆憑證。
  * 寫入前先驗證全部六堂及照片；任何照片上傳中斷，只清理這次新檔案。
  */
+/**
+ * 只在管理用原始分頁提示同日第五堂以上的回報。
+ * 同日超過4堂的全部日期儲存格塗橘色，A欄加註；不動原本堂次、照片或審核狀態。
+ */
+function markPersonalClassDateReview_(sh,firstRow,dates,counts){
+  const dateColumn=4+TYPES.personalClass.fields.indexOf('eventDate');
+  dates.forEach((date,i)=>{
+    const day=String(date||'').trim();
+    if(!day||Number(counts[day]||0)<=4)return;
+    const row=firstRow+i,cell=sh.getRange(row,dateColumn);
+    cell.setBackground('#f9cb9c').setFontColor('#783f04');
+    const first=sh.getRange(row,1);
+    const marker='【同日堂次待人工核對】';
+    const oldNote=String(first.getNote()||'');
+    if(!oldNote.includes(marker))
+      first.setNote((oldNote?oldNote+'\n':'')+marker+'\n'+day+' 合計 '+counts[day]+' 堂，超過每日4堂參考值；請核對出席照片與日期。');
+  });
+}
+
 function submitPersonalClassBatch_(p){
   if(!p||p.type!=='personalClass')throw new Error('回報類別必須是個人成全進階班');
   const limits={'禮行':6,'義理':8,'仁德':10};
@@ -425,12 +444,11 @@ function submitPersonalClassBatch_(p){
   const dates=p.dates,files=p.files;
   if(!Array.isArray(dates)||dates.length!==count||!Array.isArray(files)||files.length!==count)
     throw new Error(p.classType+'必須填寫'+count+'堂上課日期及上傳'+count+'張對應照片');
-  // 同日最多四堂，允許不同堂次同日；第五堂起拒絕。
+  // 前端不阻止相同日期；由管理員依原始試算表的橘色標註人工核對。
   const byDate={};
   dates.forEach(date=>{
     const day=String(date||'').trim();
     byDate[day]=(byDate[day]||0)+1;
-    if(day&&byDate[day]>4)throw new Error('上課日期 '+day+' 已填超過4堂；同一天最多只能填4堂，請修正日期');
   });
   const rows=dates.map((date,i)=>({
     type:'personalClass',country:p.country,unit:p.unit,district:p.district,
@@ -486,6 +504,9 @@ function submitPersonalClassBatch_(p){
     }catch(err){
       throw new Error('進階班原始回報可能已儲存，但建立查詢索引失敗；請勿重新送出，請管理員核對原始表及回報索引');
     }
+    // 寫入成功後才標色；即使 Google Sheets 著色失敗，也不可請使用者重送。
+    try{markPersonalClassDateReview_(dest,last+1,dates,byDate);}
+    catch(e){Logger.log('個人進階班同日堂次標色待補：'+String(e.message||e));}
     return {ok:true,group:true,qualifiedPeople:1,qualifiedLevel:String(p.classType),receipts:prepared.map(o=>({
       id:o.id,lookupPassword:o.pass.password,session:o.session,eventDate:o.date
     }))};
