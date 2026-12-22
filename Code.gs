@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-six-sessions-20261222-v7';
+const API_BUILD='personal-class-level-dates-20261222-v8';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -165,7 +165,7 @@ function doPost(e) {
     const action=payload.action || 'submit';
     let result;
     if(action==='submit') result=submit_(payload);
-    else if(action==='submitPersonalClassSix') result=submitPersonalClassSix_(payload);
+    else if(action==='submitPersonalClassBatch'||action==='submitPersonalClassSix') result=submitPersonalClassBatch_(payload);
     else if(action==='lookup') result=lookupReport_(payload);
     else if(action==='changeRequest') result=requestChange_(payload);
     else if(action==='regionalLookup') result=regionalLookup_(payload);
@@ -384,7 +384,7 @@ function storePhotos_(files,reportId,created){
 }
 function submit_(p) {
   if(p&&p.type==='personalClass')
-    throw new Error('個人成全進階班請使用新版六堂日期、六張照片的合併回報表單');
+    throw new Error('個人成全進階班請使用新版依班別填寫日期與照片的合併回報表單');
   validate_(p);
   requireSecuritySetup_();
   const lock=LockService.getScriptLock();lock.waitLock(30000);
@@ -417,20 +417,20 @@ function submit_(p) {
  * 每堂仍建立一筆獨立回報／UUID／查詢密碼，並於單次 HTTP 回應列出六筆憑證。
  * 寫入前先驗證全部六堂及照片；任何照片上傳中斷，只清理這次新檔案。
  */
-function submitPersonalClassSix_(p){
+function submitPersonalClassBatch_(p){
   if(!p||p.type!=='personalClass')throw new Error('回報類別必須是個人成全進階班');
-  const start=Number(p.startSession);
-  if(![1,7,13,19].includes(start))
-    throw new Error('請選擇第1～6、第7～12、第13～18或第19～24堂');
+  const limits={'禮行':6,'義理':8,'仁德':10};
+  const count=limits[String(p.classType||'').trim()];
+  if(!count)throw new Error('進階班類別不正確');
   const dates=p.dates,files=p.files;
-  if(!Array.isArray(dates)||dates.length!==6||!Array.isArray(files)||files.length!==6)
-    throw new Error('一次必須填寫六個上課日期並上傳六張照片，每堂對應一張');
-  if(new Set(dates.map(x=>String(x))).size!==6)
-    throw new Error('六堂上課日期不能重複；如同日確有不同堂次，請先聯絡管理員核對');
+  if(!Array.isArray(dates)||dates.length!==count||!Array.isArray(files)||files.length!==count)
+    throw new Error(p.classType+'必須填寫'+count+'堂上課日期及上傳'+count+'張對應照片');
+  if(new Set(dates.map(x=>String(x))).size!==count)
+    throw new Error('上課日期不得重複；同日如有多堂課請先由管理員核對');
   const rows=dates.map((date,i)=>({
     type:'personalClass',country:p.country,unit:p.unit,district:p.district,
     classType:p.classType,mentor:p.mentor,student:p.student,
-    eventDate:String(date),session:start+i,files:[files[i]]
+    eventDate:String(date),session:i+1,files:[files[i]]
   }));
   rows.forEach(row=>validate_(row));
   requireSecuritySetup_();
@@ -456,28 +456,28 @@ function submitPersonalClassSix_(p){
         if(String(obj.unit).trim()===String(p.unit).trim()&&String(obj.district).trim()===String(p.district).trim()&&
            String(obj.mentor).trim()===String(p.mentor).trim()&&String(obj.student).trim()===String(p.student).trim()&&
            String(obj.classType).trim()===String(p.classType).trim()&&requested.has(String(obj.session).trim()))
-          throw new Error('同一班員已回報過第'+obj.session+'堂；請先查詢或申請修改，不可重複送出六堂');
+          throw new Error('同一班員已回報過第'+obj.session+'堂；請先查詢或申請修改，不可重複整批送出');
       });
     }
     const when=new Date(),dest=reportSheet_('personalClass',reportYear_(when));
     const prepared=[];
-    for(let i=0;i<6;i++){
+    for(let i=0;i<count;i++){
       const id=Utilities.getUuid(),pass=issueSecret_();
       const urls=storePhotos_([files[i]],id,created);
-      prepared.push({id,pass,session:start+i,date:dates[i],
+      prepared.push({id,pass,session:i+1,date:dates[i],
         row:rowFor_('personalClass',rows[i],id,urls,when)});
     }
     const last=dest.getLastRow(),lastIndex=idx.getLastRow();
-    if(dest.getMaxRows()<last+6)dest.insertRowsAfter(dest.getMaxRows(),last+6-dest.getMaxRows());
-    if(idx.getMaxRows()<lastIndex+6)idx.insertRowsAfter(idx.getMaxRows(),lastIndex+6-idx.getMaxRows());
-    dest.getRange(last+1,1,6,headersFor_('personalClass').length)
+    if(dest.getMaxRows()<last+count)dest.insertRowsAfter(dest.getMaxRows(),last+count-dest.getMaxRows());
+    if(idx.getMaxRows()<lastIndex+count)idx.insertRowsAfter(idx.getMaxRows(),lastIndex+count-idx.getMaxRows());
+    dest.getRange(last+1,1,count,headersFor_('personalClass').length)
       .setValues(prepared.map(o=>o.row));
     committed=true;
     try{
-      idx.getRange(lastIndex+1,1,6,INDEX_HEADERS.length)
+      idx.getRange(lastIndex+1,1,count,INDEX_HEADERS.length)
         .setValues(prepared.map(o=>[o.id,'personalClass',o.pass.salt,o.pass.hash,'已回報',1,when,when]));
     }catch(err){
-      throw new Error('六堂原始回報可能已儲存，但建立查詢索引失敗；請勿重新送出，請管理員核對原始表及回報索引');
+      throw new Error('進階班原始回報可能已儲存，但建立查詢索引失敗；請勿重新送出，請管理員核對原始表及回報索引');
     }
     return {ok:true,group:true,receipts:prepared.map(o=>({
       id:o.id,lookupPassword:o.pass.password,session:o.session,eventDate:o.date
