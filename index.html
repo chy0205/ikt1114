@@ -601,7 +601,7 @@ el('reviewSend').addEventListener('click',async()=>{
     if(snapshot.type==='personalClass'){
       if(!Array.isArray(data.receipts)||data.receipts.length!==PERSONAL_CLASS_LIMITS[snapshot.values.classType])throw new Error('後端未完整回傳全部堂次的憑證，請聯絡管理員確認');
       data.receipts.forEach(x=>showSuccessfulReceipts_(x.id,x.lookupPassword,'第'+x.session+'堂 '+x.eventDate));
-      status.textContent=snapshot.values.classType+'共'+data.receipts.length+'堂回報成功，各堂均保留日期與照片。請立即保存全部查詢憑證。';
+      status.textContent=snapshot.values.classType+'完整回報成功，達標班員 1 人（'+data.receipts.length+'堂日期與照片已記錄）。同一班員同班別只計 1 人；請保存下方憑證。';
       closeReportReview_();clearNextReportDetails_();return;
     }
     status.textContent='第 '+(successfulCount+1)+' 筆回報成功！回報編號：'+data.id+
