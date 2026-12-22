@@ -440,6 +440,8 @@ function submitPersonalClassBatch_(p){
   try{
     const gate=reportGateDetails_().personalClass;
     if(!gate||!gate.enabled)throw new Error('「個人成全進階班」目前暫停回報。原因：'+(gate&&gate.reason||REPORT_GATE_DEFAULT_REASON_));
+    // 一次完整提交禮行6／義理8／仁德10堂，代表該班別「達標班員1人」。
+    // 為相容舊表，每堂沿用一筆證明紀錄；統計／領獎按同區成全者＋班員＋班別去重，只計1人。
     // 舊回報與目前年度均須檢查，避免同一成全者／班員／班別／堂次重複計算。
     const requested=new Set(rows.map(row=>String(row.session)));
     const canceled={},idx=indexSheet_();
@@ -479,7 +481,7 @@ function submitPersonalClassBatch_(p){
     }catch(err){
       throw new Error('進階班原始回報可能已儲存，但建立查詢索引失敗；請勿重新送出，請管理員核對原始表及回報索引');
     }
-    return {ok:true,group:true,receipts:prepared.map(o=>({
+    return {ok:true,group:true,qualifiedPeople:1,qualifiedLevel:String(p.classType),receipts:prepared.map(o=>({
       id:o.id,lookupPassword:o.pass.password,session:o.session,eventDate:o.date
     }))};
   }finally{
