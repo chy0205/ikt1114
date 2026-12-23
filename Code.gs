@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-new-dates-20261224-v20';
+const API_BUILD='personal-class-review-hide-resolved-20261224-v21';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -547,6 +547,91 @@ const PERSONAL_CLASS_SAME_DAY_HEADERS_=[
   '提交順位','成全者','堂次','提交時間','回報狀態','核對提示',
   '原始工作表','原始列號','回報編號','照片連結'
 ];
+// A reviewed GROUP is hidden only while its exact list of report IDs remains unchanged.
+// If a new report is added to the same date, the group automatically reappears.
+const PERSONAL_CLASS_REVIEW_ARCHIVE_SHEET_='個人班核對已處理';
+const PERSONAL_CLASS_REVIEW_ARCHIVE_HEADERS_=['核對鍵值','回報編號集合','處理時間','管理員','處理備註','顯示狀態'];
+function personalClassReviewArchive_(){
+  const ss=sheet_();let sh=ss.getSheetByName(PERSONAL_CLASS_REVIEW_ARCHIVE_SHEET_);
+  if(!sh)sh=ss.insertSheet(PERSONAL_CLASS_REVIEW_ARCHIVE_SHEET_);
+  if(sh.getMaxColumns()<PERSONAL_CLASS_REVIEW_ARCHIVE_HEADERS_.length)
+    sh.insertColumnsAfter(sh.getMaxColumns(),PERSONAL_CLASS_REVIEW_ARCHIVE_HEADERS_.length-sh.getMaxColumns());
+  const actual=sh.getRange(1,1,1,PERSONAL_CLASS_REVIEW_ARCHIVE_HEADERS_.length).getDisplayValues()[0];
+  if(actual.every(x=>!x))sh.getRange(1,1,1,PERSONAL_CLASS_REVIEW_ARCHIVE_HEADERS_.length)
+    .setValues([PERSONAL_CLASS_REVIEW_ARCHIVE_HEADERS_]);
+  else if(actual.some((v,i)=>v!==PERSONAL_CLASS_REVIEW_ARCHIVE_HEADERS_[i]))
+    throw new Error('個人班核對已處理的表頭不一致，已停止操作');
+  return sh;
+}
+function personalClassReviewKey_(obj,day){
+  return JSON.stringify([String(obj.unit||'').trim(),String(obj.district||'').trim(),
+    String(obj.student||'').trim(),String(obj.classType||'').trim(),day]);
+}
+function personalClassReviewArchiveMap_(sh){
+  const map={};
+  if(sh.getLastRow()>1)sh.getRange(2,1,sh.getLastRow()-1,6).getValues().forEach((r,i)=>{
+    if(r[0])map[String(r[0])]={row:i+2,signature:String(r[1]||''),state:String(r[5]||'')};
+  });
+  return map;
+}
+function personalClassReviewFingerprint_(group){
+  return group.map(x=>String(x.id)).sort().join('|');
+}
+function adminHideSelectedPersonalClassReviewGroup(){
+  const admin=requireAdmin_(),ui=SpreadsheetApp.getUi(),ss=sheet_(),sh=ss.getActiveSheet();
+  if(!sh||sh.getName()!==PERSONAL_CLASS_SAME_DAY_SHEET_)
+    throw new Error('請先切換到「個人進階班同日回報核對」，選取要標記已處理的任一資料列');
+  const targetRow=sh.getActiveRange().getRow();
+  if(targetRow<2)throw new Error('請選取資料列，不能選表頭');
+  const selected=sh.getRange(targetRow,1,1,18).getValues()[0];
+  const [,,unit,district,student,level,rawDate]=selected;
+  const day=personalClassDateKey_(rawDate);
+  const key=JSON.stringify([String(unit).trim(),String(district).trim(),
+    String(student).trim(),String(level).trim(),day]);
+  // Use the current display only for selecting a group; the stored signature is
+  // based on all actual UUIDs, including canceled records.
+  const rows=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,18).getValues():[];
+  const ids=rows.filter(row=>personalClassReviewKey_({
+    unit:row[2],district:row[3],student:row[4],classType:row[5]
+  },personalClassDateKey_(row[6]))===key).map(row=>String(row[16]||''));
+  if(!ids.length||ids.some(id=>!id))throw new Error('找不到這一組的回報編號，請先重新產生清冊');
+  const warning='即將將「'+unit+'／'+district+'／'+student+'／'+level+'／'+day+
+    '」這組共 '+ids.length+' 筆標記「核對完成、不在清冊顯示」。'+
+    '\n這不會取消任何回報、不改成績或領獎；未來若有新回報，同組會自動重新顯示。';
+  if(ui.alert('確認隱藏整組已核對紀錄',warning,ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const reason=ui.prompt('核對結果說明','請輸入核對結論（例如：已確認兩堂不同課；或重複紀錄已提出取消申請）：',ui.ButtonSet.OK_CANCEL);
+  if(reason.getSelectedButton()!==ui.Button.OK)return;
+  const note=reason.getResponseText().trim();
+  if(!note||note.length>300)throw new Error('請填寫1至300字的核對結論');
+  const archive=personalClassReviewArchive_(),map=personalClassReviewArchiveMap_(archive);
+  const signature=ids.sort().join('|'),row=[key,signature,new Date(),admin,note,'已處理不顯示'];
+  if(map[key])archive.getRange(map[key].row,1,1,6).setValues([row]);
+  else archive.appendRow(row);
+  const result=buildPersonalClassSameDayReview_();
+  ui.alert('已標記核對完成','已從待核對清冊隱藏這一組，共'+ids.length+'筆。\n'+
+    '仍可在「個人班核對已處理」查閱處理紀錄。剩餘待核對：'+result.records+'筆。',ui.ButtonSet.OK);
+}
+function adminRestorePersonalClassReviewGroup(){
+  requireAdmin_();
+  const archive=personalClassReviewArchive_(),map=personalClassReviewArchiveMap_(archive);
+  const entries=Object.entries(map).filter(([k,v])=>v.state==='已處理不顯示');
+  const ui=SpreadsheetApp.getUi();
+  if(!entries.length){ui.alert('沒有已隱藏的核對組別');return;}
+  const display=entries.slice(0,20).map(([key],i)=>{
+    const [unit,district,student,level,day]=JSON.parse(key);
+    return (i+1)+'. '+unit+'／'+district+'／'+student+'／'+level+'／'+day;
+  });
+  const selected=ui.prompt('恢復顯示已處理組別',display.join('\n')+
+    '\n請輸入要恢復的序號（顯示前20組）：',ui.ButtonSet.OK_CANCEL);
+  if(selected.getSelectedButton()!==ui.Button.OK)return;
+  const number=Number(selected.getResponseText().trim());
+  if(!Number.isInteger(number)||number<1||number>display.length)
+    throw new Error('序號不正確，沒有更動');
+  const [key,entry]=entries[number-1];
+  archive.getRange(entry.row,6).setValue('恢復顯示');
+  buildPersonalClassSameDayReview_();
+  ui.alert('已恢復顯示','該組若仍符合同日2筆以上，便會重新出現在清冊中。',ui.ButtonSet.OK);
+}
 function buildPersonalClassSameDayReview_(){
   requireAdmin_();
   const lock=LockService.getScriptLock();lock.waitLock(30000);
@@ -580,10 +665,17 @@ function buildPersonalClassSameDayReview_(){
         });
       });
     }
+    const archived=personalClassReviewArchiveMap_(personalClassReviewArchive_());
     const rows=[],hints={preclaimed:[],sameMentor:[],canceled:[],pending:[]};
+    let hiddenGroups=0;
     let groupCount=0,activeGroups=0;
     Object.entries(groups).sort((a,b)=>a[0].localeCompare(b[0],'zh-Hant')).forEach(([key,group])=>{
       if(group.length<2)return;
+      const archivedGroup=archived[key];
+      if(archivedGroup&&archivedGroup.state==='已處理不顯示'&&
+         archivedGroup.signature===personalClassReviewFingerprint_(group)){
+        hiddenGroups++;return;
+      }
       groupCount++;
       group.sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id));
       const active=group.filter(x=>x.state!=='已取消');
@@ -653,7 +745,7 @@ function buildPersonalClassSameDayReview_(){
       .setBackground('#dcece5').setFontWeight('bold');
     output.getRange(1,1,Math.max(1,rows.length+1),PERSONAL_CLASS_SAME_DAY_HEADERS_.length).setWrap(false);
     output.autoResizeColumns(1,14);
-    return {ok:true,groups:groupCount,activeGroups,records:rows.length,url:ss.getUrl()+'#gid='+output.getSheetId()};
+    return {ok:true,groups:groupCount,activeGroups,hiddenGroups,records:rows.length,url:ss.getUrl()+'#gid='+output.getSheetId()};
   }finally{lock.releaseLock();}
 }
 function adminBuildPersonalClassSameDayReviewPrompt(){
@@ -1452,6 +1544,8 @@ function onOpen(e){
     .addItem('同步原始回報狀態顏色…','adminSyncReportStatusColorsPrompt')
     .addItem('標記個人進階班重複日期…','adminSyncPersonalClassPriorityMarksPrompt')
     .addItem('產生個人進階班同日回報清冊…','adminBuildPersonalClassSameDayReviewPrompt')
+    .addItem('將選取的同日核對組別標記已處理…','adminHideSelectedPersonalClassReviewGroup')
+    .addItem('恢復已處理的同日核對組別…','adminRestorePersonalClassReviewGroup')
     .addItem('成績、索引與照片健檢…','adminIntegrityCheckPrompt')
     .addItem('建立／檢查回報項目開關…','adminInitializeReportGatePrompt')
     .addItem('清空測試成績（正式啟用前）…','adminResetTestDataPrompt')
