@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-same-day-review-20261223-v19';
+const API_BUILD='personal-class-new-dates-20261224-v20';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -710,7 +710,7 @@ function submitPersonalClassBatch_(p){
     // 一次完整提交禮行6／義理8／仁德10堂，代表該班別「達標班員1人」。
     // 為相容舊表，每堂沿用一筆證明紀錄；統計／領獎按同區成全者＋班員＋班別去重，只計1人。
     // 依成全者、班員、班別及區域逐人累計不同堂次，同一天最多認列四堂。
-    // 舊版已存在的堂次保留並沿用；只為缺少的堂次補照片及回報紀錄。
+    // 已存日期保留；新日期可以新增下一堂次，即使之前已填滿整張6／8／10堂表單。
     const idx=indexSheet_(),indexStatus={},pendingById={};
     if(idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues()
       .forEach(r=>{if(r[0])indexStatus[String(r[0])]=String(r[4]||'已回報');});
@@ -741,17 +741,36 @@ function submitPersonalClassBatch_(p){
         oldDateCounts[day]=(oldDateCounts[day]||0)+1;
       });
     }
-    const existingSessions=Object.keys(existingBySession).map(Number).filter(n=>n<=count).sort((a,b)=>a-b);
-    const missing=[];
-    for(let i=0;i<count;i++)if(!existingBySession[i+1])missing.push(i);
+    // The form always displays 1..N, but these are form positions, NOT permanent session IDs.
+    // A later batch with genuinely new dates must not be skipped because IDs 1..N already exist.
+    // Existing calendar dates are kept intact; new dates are appended in this submission.
+    // Within a fresh batch multiple classes on the same day remain permitted (up to four).
+    const existingSessions=Object.keys(existingBySession).map(Number).sort((a,b)=>a-b);
+    const oldDates=new Set(Object.keys(oldDateCounts)),newDateCounts={},missing=[];
+    dates.forEach((raw,i)=>{
+      const day=personalClassDateKey_(raw);
+      if(oldDates.has(day))return;
+      const n=(newDateCounts[day]||0)+1;
+      newDateCounts[day]=n;
+      if(n<=4)missing.push(i); // fifth and later are sent to the review list, not credited.
+    });
+    const usedSessions=new Set(existingSessions);
+    const sessionForIndex={};
+    missing.forEach(i=>{
+      let number=1;
+      while(usedSessions.has(number)&&number<=24)number++;
+      if(number>24)throw new Error('這位班員同班別已累計24堂紀錄，請管理員核對後續課程');
+      usedSessions.add(number);
+      sessionForIndex[i]=number;
+    });
     const datesForScore=Object.assign({},oldDateCounts);
     missing.forEach(i=>{
       const day=personalClassDateKey_(dates[i]);
       datesForScore[day]=(datesForScore[day]||0)+1;
     });
     const now=new Date();
-    const upcoming=missing.map(i=>({id:'new-'+(i+1),submittedAt:now,
-      obj:Object.assign({},rows[i],{session:i+1})}));
+    const upcoming=missing.map(i=>({id:'new-'+sessionForIndex[i],submittedAt:now,
+      obj:Object.assign({},rows[i],{session:sessionForIndex[i]})}));
     // 跨成全者搶先認列的上課日：先回報者優先，後報者日期橘色提示。
     const claimedDates={};
     allStudentEntries.slice().sort((a,b)=>{
@@ -781,8 +800,8 @@ function submitPersonalClassBatch_(p){
     for(const i of missing){
       const id=Utilities.getUuid(),pass=issueSecret_();
       const urls=storePhotos_([files[i]],id,created,photoFolder);
-      prepared.push({id,pass,session:i+1,date:personalClassDateKey_(dates[i]),
-        row:rowFor_('personalClass',rows[i],id,urls,when)});
+      prepared.push({id,pass,session:sessionForIndex[i],date:personalClassDateKey_(dates[i]),
+        row:rowFor_('personalClass',Object.assign({},rows[i],{session:sessionForIndex[i]}),id,urls,when)});
     }
     const amount=prepared.length,last=dest.getLastRow(),lastIndex=idx.getLastRow();
     if(dest.getMaxRows()<last+amount)dest.insertRowsAfter(dest.getMaxRows(),last+amount-dest.getMaxRows());
