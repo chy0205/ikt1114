@@ -462,65 +462,75 @@ function syncPersonalClassPriorityMarks(){
   requireAdmin_();
   const lock=LockService.getScriptLock();lock.waitLock(30000);
   try{
-    const idx=indexSheet_(),status={};
+    const idx=indexSheet_(),status={},pending={};
     if(idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues()
       .forEach(r=>{if(r[0])status[String(r[0])]=String(r[4]||'已回報');});
+    const changes=changeSheet_();
+    if(changes.getLastRow()>1)changes.getRange(2,1,changes.getLastRow()-1,9).getValues()
+      .forEach(r=>{if(r[1]&&String(r[8])==='待審核')pending[String(r[1])]=true;});
     const all=[],seen={};
     for(const sh of reportSheets_('personalClass')){
       if(sh.getLastRow()<2)continue;
       ensureSchema_(sh,'personalClass');
-      const width=headersFor_('personalClass').length;
-      const rows=sh.getRange(2,1,sh.getLastRow()-1,width).getValues();
+      const rows=sh.getRange(2,1,sh.getLastRow()-1,headersFor_('personalClass').length).getValues();
+      const notes=sh.getRange(2,1,rows.length,1).getNotes();
       rows.forEach((row,i)=>{
-        const id=String(row[0]||'').trim();
-        if(!id)return;
+        const id=String(row[0]||'').trim();if(!id)return;
         if(seen[id])throw new Error('同一回報編號出現兩次：'+id);
         seen[id]=true;
-        const obj={};
-        TYPES.personalClass.fields.forEach((key,j)=>obj[key]=row[j+3]);
-        all.push({id,obj,submittedAt:row[1],sheet:sh,row:i+2,canceled:status[id]==='已取消'});
+        const obj={};TYPES.personalClass.fields.forEach((key,j)=>obj[key]=row[j+3]);
+        all.push({id,obj,submittedAt:row[1],sheet:sh,row:i+2,oldNote:String(notes[i][0]||''),
+          canceled:status[id]==='已取消'});
       });
     }
-    // Validate all records before writing any formatting.
     const ordered=all.filter(x=>!x.canceled).map(x=>({
-      ...x,
-      day:personalClassDateKey_(x.obj.eventDate),
+      ...x,day:personalClassDateKey_(x.obj.eventDate),
       time:x.submittedAt instanceof Date?x.submittedAt.getTime():new Date(x.submittedAt).getTime()
     }));
     ordered.forEach(x=>{if(!Number.isFinite(x.time))throw new Error('進階班送出時間無效：'+x.id);});
     ordered.sort((a,b)=>a.time-b.time||String(a.id).localeCompare(String(b.id)));
-    const owner={};
-    const duplicate={};
+    const owner={},duplicates={};
     ordered.forEach(x=>{
       const key=JSON.stringify([String(x.obj.unit).trim(),String(x.obj.district).trim(),
         String(x.obj.student).trim(),String(x.obj.classType).trim(),x.day]);
       if(!owner[key])owner[key]=String(x.obj.mentor).trim();
       if(owner[key]!==String(x.obj.mentor).trim())
-        duplicate[x.id]={owner:owner[key],day:x.day};
+        duplicates[x.id]={owner:owner[key],day:x.day};
     });
     const dateCol=4+TYPES.personalClass.fields.indexOf('eventDate');
+    const col=columnLetter_(dateCol),sheets=new Map();
     const noteMark='【成全者先回報認列】';
     let marked=0,restored=0;
     for(const x of all){
-      const cell=x.sheet.getRange(x.row,1),oldNote=String(cell.getNote()||'');
-      const clean=oldNote.replace(/(?:\n)?【成全者先回報認列】[^\n]*(?:\n[^\n]*)?/g,'').trim();
-      const warning=duplicate[x.id];
+      const warning=duplicates[x.id],old=x.oldNote;
+      if(!warning&&!old.includes(noteMark))continue; // no per-row API for ordinary records
+      const cleaned=old.split('\n').filter(line=>
+        !line.includes(noteMark)&&!line.includes('已由較早回報的成全者「')).join('\n').trim();
+      const job=sheets.get(x.sheet)||{orange:[],normal:[],cancel:[],pending:[]};
       if(warning&&!x.canceled){
-        const desc=noteMark+' '+warning.day+' 已由較早回報成全者「'+warning.owner+
+        const note=noteMark+' '+warning.day+' 已由較早回報成全者「'+warning.owner+
           '」認列，本筆不重複計入；請管理員核對。';
-        const next=clean?(clean+'\n'+desc):desc;
-        if(oldNote!==next)cell.setNote(next);
-        x.sheet.getRange(x.row,dateCol).setBackground('#f9cb9c').setFontColor('#783f04');
+        const next=cleaned?cleaned+'\n'+note:note;
+        if(old!==next)x.sheet.getRange(x.row,1).setNote(next);
+        job.orange.push(col+x.row);
         marked++;
-      }else if(oldNote.includes(noteMark)){
-        cell.setNote(clean||null);
-        // Restore only date cell marked by this prior-claim mechanism.
-        // Canceled/pending rows keep their own status color.
-        const state=status[x.id]||'已回報';
-        const shade=state==='已取消'?'#f4d9dd':'#ffffff';
-        x.sheet.getRange(x.row,dateCol).setBackground(shade)
-          .setFontColor(state==='已取消'?'#8d333e':'#203c31');
+      }else{
+        if(old!==cleaned)x.sheet.getRange(x.row,1).setNote(cleaned||null);
+        const state=x.canceled?'cancel':pending[x.id]?'pending':'normal';
+        job[state].push(col+x.row);
         restored++;
+      }
+      sheets.set(x.sheet,job);
+    }
+    for(const [sh,job] of sheets){
+      for(const [type,bg,fg] of [
+        ['orange','#f9cb9c','#783f04'],
+        ['cancel','#f4d9dd','#8d333e'],
+        ['pending','#fff1b8','#6d5200'],
+        ['normal','#ffffff','#203c31']]){
+        const cells=job[type];
+        for(let i=0;i<cells.length;i+=300)
+          sh.getRangeList(cells.slice(i,i+300)).setBackground(bg).setFontColor(fg);
       }
     }
     return {ok:true,checked:all.length,marked,restored};
