@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-first-reporter-colors-20261223-v17';
+const API_BUILD='personal-class-first-reporter-backfill-20261223-v18';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -452,6 +452,92 @@ function markPersonalClassPreclaimedDays_(sh,firstRow,prepared,claimedDates){
     if(!old.includes('【成全者先回報認列】'))cell.setNote((old?old+'\n':'')+message);
   });
 }
+/**
+ * 管理員可重複執行：回填所有年度「個人成全進階班」已被其他
+ * 成全者先認列之同班員、同班別、同日的重複回報。
+ * 只標示日期儲存格橘色和 A 欄註解，保留取消／待審核的整列色彩。
+ * 原始資料、獎勵紀錄及 UUID 絕不修改。
+ */
+function syncPersonalClassPriorityMarks(){
+  requireAdmin_();
+  const lock=LockService.getScriptLock();lock.waitLock(30000);
+  try{
+    const idx=indexSheet_(),status={};
+    if(idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues()
+      .forEach(r=>{if(r[0])status[String(r[0])]=String(r[4]||'已回報');});
+    const all=[],seen={};
+    for(const sh of reportSheets_('personalClass')){
+      if(sh.getLastRow()<2)continue;
+      ensureSchema_(sh,'personalClass');
+      const width=headersFor_('personalClass').length;
+      const rows=sh.getRange(2,1,sh.getLastRow()-1,width).getValues();
+      rows.forEach((row,i)=>{
+        const id=String(row[0]||'').trim();
+        if(!id)return;
+        if(seen[id])throw new Error('同一回報編號出現兩次：'+id);
+        seen[id]=true;
+        const obj={};
+        TYPES.personalClass.fields.forEach((key,j)=>obj[key]=row[j+3]);
+        all.push({id,obj,submittedAt:row[1],sheet:sh,row:i+2,canceled:status[id]==='已取消'});
+      });
+    }
+    // Validate all records before writing any formatting.
+    const ordered=all.filter(x=>!x.canceled).map(x=>({
+      ...x,
+      day:personalClassDateKey_(x.obj.eventDate),
+      time:x.submittedAt instanceof Date?x.submittedAt.getTime():new Date(x.submittedAt).getTime()
+    }));
+    ordered.forEach(x=>{if(!Number.isFinite(x.time))throw new Error('進階班送出時間無效：'+x.id);});
+    ordered.sort((a,b)=>a.time-b.time||String(a.id).localeCompare(String(b.id)));
+    const owner={};
+    const duplicate={};
+    ordered.forEach(x=>{
+      const key=JSON.stringify([String(x.obj.unit).trim(),String(x.obj.district).trim(),
+        String(x.obj.student).trim(),String(x.obj.classType).trim(),x.day]);
+      if(!owner[key])owner[key]=String(x.obj.mentor).trim();
+      if(owner[key]!==String(x.obj.mentor).trim())
+        duplicate[x.id]={owner:owner[key],day:x.day};
+    });
+    const dateCol=4+TYPES.personalClass.fields.indexOf('eventDate');
+    const noteMark='【成全者先回報認列】';
+    let marked=0,restored=0;
+    for(const x of all){
+      const cell=x.sheet.getRange(x.row,1),oldNote=String(cell.getNote()||'');
+      const clean=oldNote.replace(/(?:\n)?【成全者先回報認列】[^\n]*(?:\n[^\n]*)?/g,'').trim();
+      const warning=duplicate[x.id];
+      if(warning&&!x.canceled){
+        const desc=noteMark+' '+warning.day+' 已由較早回報成全者「'+warning.owner+
+          '」認列，本筆不重複計入；請管理員核對。';
+        const next=clean?(clean+'\n'+desc):desc;
+        if(oldNote!==next)cell.setNote(next);
+        x.sheet.getRange(x.row,dateCol).setBackground('#f9cb9c').setFontColor('#783f04');
+        marked++;
+      }else if(oldNote.includes(noteMark)){
+        cell.setNote(clean||null);
+        // Restore only date cell marked by this prior-claim mechanism.
+        // Canceled/pending rows keep their own status color.
+        const state=status[x.id]||'已回報';
+        const shade=state==='已取消'?'#f4d9dd':'#ffffff';
+        x.sheet.getRange(x.row,dateCol).setBackground(shade)
+          .setFontColor(state==='已取消'?'#8d333e':'#203c31');
+        restored++;
+      }
+    }
+    return {ok:true,checked:all.length,marked,restored};
+  }finally{lock.releaseLock();}
+}
+function adminSyncPersonalClassPriorityMarksPrompt(){
+  requireAdmin_();
+  const ui=SpreadsheetApp.getUi();
+  if(ui.alert('核對成全者優先認列',
+    '依提交時間核對所有年度個人進階班，相同班員、班別及日期由先回報的成全者認列；後回報日期標橘色。只變更顏色與註解，不修改原始資料。是否執行？',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const result=syncPersonalClassPriorityMarks();
+  ui.alert('優先認列標記完成','檢查 '+result.checked+' 筆，後回報標橘色 '+result.marked+
+    ' 筆，恢復 '+result.restored+' 筆。',ui.ButtonSet.OK);
+  return result;
+}
+
 function submitPersonalClassBatch_(p){
   if(!p||p.type!=='personalClass')throw new Error('回報類別必須是個人成全進階班');
   const limits={'禮行':6,'義理':8,'仁德':10};
@@ -1205,6 +1291,7 @@ function onOpen(e){
     .addSeparator()
     .addItem('審核修改／取消申請…','adminReviewPending')
     .addItem('同步原始回報狀態顏色…','adminSyncReportStatusColorsPrompt')
+    .addItem('標記個人進階班重複日期…','adminSyncPersonalClassPriorityMarksPrompt')
     .addItem('成績、索引與照片健檢…','adminIntegrityCheckPrompt')
     .addItem('建立／檢查回報項目開關…','adminInitializeReportGatePrompt')
     .addItem('清空測試成績（正式啟用前）…','adminResetTestDataPrompt')
