@@ -186,6 +186,7 @@ const TYPES = {
 const PERSONAL_CLASS_LIMITS={禮行:6,義理:8,仁德:10};
 function personalClassCount_(){return PERSONAL_CLASS_LIMITS[el('classType')?.value]||6;}
 function personalClassDateKeys_(){return Array.from({length:personalClassCount_()},(_,i)=>'classDate'+(i+1));}
+function personalClassFilledDates_(){return personalClassDateKeys_().filter(key=>String(el(key)?.value||'').trim());}
 function reportFields_(type){
   return type==='personalClass'
     ?['country','unit','district','classType','mentor','student',...personalClassDateKeys_(),'files']
@@ -193,7 +194,7 @@ function reportFields_(type){
 }
 function isPersonalClassDate_(key){return /^classDate(?:[1-9]|10)$/.test(key);}
 const TYPE_LABELS={personal:{eventDate:'辦道日期',count:'此次渡眾人數',files:'上傳求道卡'},family:{temple:'佛堂堂號',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},public:{temple:'公堂堂號',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},personalClass:{eventDate:'上課日期',files:'上傳上課出席表'},publicClass:{temple:'公堂堂號',session:'已完成堂次',count:'累計已達標班員人數',files:'上傳上課出席表'},temple:{eventDate:'正式安堂日期',files:'上傳安堂當天照片（佛堂須入鏡）'},cleanTemple:{temple:'佛堂堂號',lunarMonth:'農曆年月',lunarDay:'農曆回報日',eventDate:'實際整理日期',files:'上傳整理後佛堂周圍的照片'}};
-const TYPE_HELP={personal:'每次個人渡眾回報都需要附上求道卡。',family:'獲獎結算時，需提供辦道簿供核實；可先選擇上傳照片。',public:'公堂渡眾需填寫姓名與區域；辦道簿可先上傳，結算時仍須核實。',personalClass:'依班別一次填齊上課日期與照片：禮行6堂、義理8堂、仁德10堂。照片依預覽順序對應每堂。',publicClass:'請先選擇已完成堂次，再填寫同一公堂、同一班別截至該堂次累計已達標的班員人數（不是本次新增人數）。禮行滿6堂、義理滿8堂、仁德滿10堂，且累計達10人，才可領獎；相同人數不要重複加總。請上傳進階班出席表。',temple:'必須已正式完成安堂，並上傳佛堂入鏡的當天照片。',cleanTemple:'同一佛堂在同一農曆月份回報兩次即可，不限定初一或十五。兩筆須有不同的實際整理日期，並上傳整理照片。'};
+const TYPE_HELP={personal:'每次個人渡眾回報都需要附上求道卡。',family:'獲獎結算時，需提供辦道簿供核實；可先選擇上傳照片。',public:'公堂渡眾需填寫姓名與區域；辦道簿可先上傳，結算時仍須核實。',personalClass:'每次最少回報1堂：禮行最多6堂、義理最多8堂、仁德最多10堂。只填這次上課的日期，再依日期順序選擇相同張數照片；空白日期不需填寫。',publicClass:'請先選擇已完成堂次，再填寫同一公堂、同一班別截至該堂次累計已達標的班員人數（不是本次新增人數）。禮行滿6堂、義理滿8堂、仁德滿10堂，且累計達10人，才可領獎；相同人數不要重複加總。請上傳進階班出席表。',temple:'必須已正式完成安堂，並上傳佛堂入鏡的當天照片。',cleanTemple:'同一佛堂在同一農曆月份回報兩次即可，不限定初一或十五。兩筆須有不同的實際整理日期，並上傳整理照片。'};
 const LABEL = {country:'國家',unit:'單位',district:'區域',reporterName:'回報人姓名',guide:'引師姓名',
   temple:'佛堂／公堂堂號',host:'壇主姓名',mentor:'成全者姓名',student:'班員姓名(一次請填寫一位)',
   eventDate:'辦道／上課／正式安堂日期',count:'渡眾／達標人數',classType:'進階班類別',
@@ -221,7 +222,10 @@ function updateProgress(){
   const detailKeys=type&&TYPES[type]?reportFields_(type).filter(k=>!['country','unit','district'].includes(k)):[];
   const completed=stage===2&&detailKeys.every(k=>{
     if(k==='files'&&['family','public'].includes(type))return true;
-    const node=el(k);return node&&(k==='files'?(type==='personalClass'?node.files.length===personalClassCount_():node.files.length>0):!!String(node.value||'').trim());
+    if(type==='personalClass'&&isPersonalClassDate_(k))return true;
+    const node=el(k);return node&&(k==='files'?(type==='personalClass'?
+      personalClassFilledDates_().length>0&&node.files.length===personalClassFilledDates_().length:
+      node.files.length>0):!!String(node.value||'').trim());
   });
   const percent=completed?100:[0,34,67][stage];
   el('stepName').textContent=completed?'資料填寫完成，可確認送出':['步驟 1／3：選擇回報類別','步驟 2／3：選擇國家、單位與區域','步驟 3／3：填寫成績與驗證資料'][stage];
@@ -232,7 +236,9 @@ function updateProgress(){
 submitButton.classList.add('hidden');
 function field(key) {
   const outer=document.createElement('div');outer.className='field';outer.id='wrap-'+key;
-  const label=document.createElement('label');label.htmlFor=key;label.textContent=displayLabel(key)+(key==='files'&&['family','public'].includes(typeField.value)?'':' *');outer.append(label);
+  const label=document.createElement('label');label.htmlFor=key;label.textContent=displayLabel(key)+
+    ((key==='files'&&['family','public'].includes(typeField.value))||
+      (typeField.value==='personalClass'&&isPersonalClassDate_(key))?'':' *');outer.append(label);
   let input;
   if(['unit','district','classType','session','lunarDay'].includes(key)) {
     input=document.createElement('select');input.add(new Option('請選擇'+displayLabel(key),''));
@@ -259,24 +265,30 @@ function field(key) {
     input.addEventListener('input',()=>validateFourDigitDate(input));
     input.addEventListener('change',()=>validateFourDigitDate(input));
   }
-  input.id=key;input.name=key;input.required=!(key==='files'&&['family','public'].includes(typeField.value));outer.append(input);
+  input.id=key;input.name=key;input.required=!(key==='files'&&['family','public'].includes(typeField.value))&&
+    !(typeField.value==='personalClass'&&isPersonalClassDate_(key));outer.append(input);
   if(key==='lunarMonth'){
     const hint=document.createElement('p');hint.className='hint';
     hint.textContent='請填實際農曆年份與月份；閏月填「閏」。不必選初一或十五，同一月須有兩次不同日期的回報。';outer.append(hint);
   }
   if(key==='files') {
     const hint=document.createElement('div');hint.className='hint';
-    hint.textContent=typeField.value==='personalClass'?'一次選取'+personalClassCount_()+'張照片，預覽照片依序對應每堂；每張不超過5MB。':'最多 5 張，每張不超過 5MB；請確認照片清晰並避免拍到無關資料。';outer.append(hint);
+    hint.textContent=typeField.value==='personalClass'?'請先填至少1個上課日期，再選擇相同張數照片；照片依已填日期順序對應，每張最多5MB。':'最多 5 張，每張不超過 5MB；請確認照片清晰並避免拍到無關資料。';outer.append(hint);
     const preview=document.createElement('div');preview.id='preview';outer.append(preview);
     input.addEventListener('change',()=>{
       preview.replaceChildren();const files=[...input.files],total=files.reduce((a,f)=>a+f.size,0);
-      const photoError=typeField.value==='personalClass'&&files.length!==personalClassCount_()?'這個班別需剛好上傳'+personalClassCount_()+'張照片':files.length>5&&typeField.value!=='personalClass'?'最多只能上傳 5 張照片':files.some(f=>f.size>5*1024*1024)?'單張照片不能超過 5MB':files.some(f=>!['image/jpeg','image/png','image/webp','image/heic','image/heif'].includes(f.type))?'包含不支援的照片格式':'';
+      const filled=typeField.value==='personalClass'?personalClassFilledDates_():[];
+      const photoError=typeField.value==='personalClass'&&(!filled.length||files.length!==filled.length)?
+        '請至少填1個日期，並選擇與已填日期相同張數的照片（目前'+filled.length+'個日期）':
+        files.length>5&&typeField.value!=='personalClass'?'最多只能上傳 5 張照片':
+        files.some(f=>f.size>5*1024*1024)?'單張照片不能超過 5MB':
+        files.some(f=>!['image/jpeg','image/png','image/webp','image/heic','image/heif'].includes(f.type))?'包含不支援的照片格式':'';
       input.setCustomValidity(photoError);
       for(const [index,file] of files.entries()){
         const item=document.createElement('div');item.className='preview-item';
         const img=document.createElement('img');img.alt='照片預覽';
         if(file.type.startsWith('image/')){const url=URL.createObjectURL(file);img.src=url;img.onload=()=>URL.revokeObjectURL(url);}
-        const name=document.createElement('span');name.textContent=(typeField.value==='personalClass'?'第'+(index+1)+'堂：':'')+file.name;item.append(img,name);preview.append(item);
+        const name=document.createElement('span');name.textContent=(typeField.value==='personalClass'?'對應'+displayLabel(personalClassFilledDates_()[index]||'classDate'+(index+1))+'：':'')+file.name;item.append(img,name);preview.append(item);
       }
       hint.textContent=photoError||('已選擇 '+files.length+' 張，總大小約 '+(total/1024/1024).toFixed(1)+' MB（每張上限 5MB）');
     });
@@ -444,7 +456,7 @@ function updatePersonalClassDateInputs_(){
   const photo=el('files');
   if(photo){photo.value='';photo.setCustomValidity('');el('preview')?.replaceChildren();}
   const hint=files.querySelector('.hint');
-  if(hint)hint.textContent='一次選取'+personalClassCount_()+'張照片，依預覽順序對應各堂日期；每張最多5MB。';
+  if(hint)hint.textContent='請先填至少1個日期，再選相同張數照片；照片依已填日期的先後順序對應，每張最多5MB。';
   showSteps();
 }
 el('type').addEventListener('change',renderType);
@@ -565,7 +577,7 @@ function reportSummary_(type,values,files){
     const node=el(key);
     lines.push([displayLabel(key),node?.tagName==='SELECT'?node.selectedOptions[0]?.textContent:values[key]]);
   }
-  lines.push(['照片',files.length+' 張'+(files.length?'：\n'+files.map((f,i)=>type==='personalClass'?'第'+(i+1)+'堂：'+f.name:f.name).join('\n'):'')]);
+  lines.push(['照片',files.length+' 張'+(files.length?'：\n'+files.map((f,i)=>type==='personalClass'?displayLabel(personalClassFilledDates_()[i]||'classDate'+(i+1))+'：'+f.name:f.name).join('\n'):'')]);
   return lines;
 }
 function openReportReview_(){
@@ -582,9 +594,9 @@ function openReportReview_(){
   const values={};
   reportFields_(type).filter(k=>k!=='files').forEach(k=>values[k]=el(k).value.trim());
   const files=el('files')?[...el('files').files]:[];
-  if((type==='personalClass'?files.length!==personalClassCount_():files.length>5)||files.some(f=>f.size>5*1024*1024)||
+  if((type==='personalClass'?(personalClassFilledDates_().length<1||files.length!==personalClassFilledDates_().length):files.length>5)||files.some(f=>f.size>5*1024*1024)||
     files.some(f=>!['image/jpeg','image/png','image/webp','image/heic','image/heif'].includes(f.type))){
-    el('files').setCustomValidity(type==='personalClass'?'此班別需剛好'+personalClassCount_()+'張照片，每張不超過5MB':'照片最多5張、每張5MB，且須使用支援格式');
+    el('files').setCustomValidity(type==='personalClass'?'請至少填寫1個上課日期，並選擇與已填日期相同張數的照片，每張不超過5MB':'照片最多5張、每張5MB，且須使用支援格式');
     el('files').reportValidity();return;
   }
   const rows=reportSummary_(type,values,files);
@@ -641,7 +653,7 @@ el('reviewSend').addEventListener('click',async()=>{
       ?{action:'submitPersonalClassBatch',type:'personalClass',
         country:snapshot.values.country,unit:snapshot.values.unit,district:snapshot.values.district,
         classType:snapshot.values.classType,mentor:snapshot.values.mentor,student:snapshot.values.student,
-        dates:Object.keys(snapshot.values).filter(isPersonalClassDate_).map(k=>snapshot.values[k]),files:[]}
+        dates:Object.keys(snapshot.values).filter(k=>isPersonalClassDate_(k)&&snapshot.values[k]).map(k=>snapshot.values[k]),files:[]}
       :{type:snapshot.type,...snapshot.values,files:[]};
     if(snapshot.type==='cleanTemple')payload.lunarDay='不限日期'; // Preserve the historical original-sheet schema.
     let totalBefore=0,totalAfter=0;
