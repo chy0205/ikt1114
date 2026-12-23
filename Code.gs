@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-fast-photo-upload-20261222-v12';
+const API_BUILD='personal-class-fill-missing-sessions-20261223-v13';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -469,51 +469,80 @@ function submitPersonalClassBatch_(p){
     if(!gate||!gate.enabled)throw new Error('「個人成全進階班」目前暫停回報。原因：'+(gate&&gate.reason||REPORT_GATE_DEFAULT_REASON_));
     // 一次完整提交禮行6／義理8／仁德10堂，代表該班別「達標班員1人」。
     // 為相容舊表，每堂沿用一筆證明紀錄；統計／領獎按同區成全者＋班員＋班別去重，只計1人。
-    // 舊回報與目前年度均須檢查，避免同一成全者／班員／班別／堂次重複計算。
-    const requested=new Set(rows.map(row=>String(row.session)));
-    const canceled={},idx=indexSheet_();
+    // 持鎖核對所有年度的有效堂次；已存在且日期一致者保留原記錄，不再上傳照片。
+    // 原日期不同、重複有效堂次或有待審核申請時，停止以免錯把照片配到舊回報。
+    const idx=indexSheet_(),indexStatus={},pendingById={};
     if(idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues()
-      .forEach(r=>{if(r[0])canceled[String(r[0])]=String(r[4])==='已取消';});
+      .forEach(r=>{if(r[0])indexStatus[String(r[0])]=String(r[4]||'已回報');});
+    const change=changeSheet_();
+    if(change.getLastRow()>1)change.getRange(2,1,change.getLastRow()-1,9).getValues()
+      .forEach(r=>{if(r[1]&&String(r[8])==='待審核')pendingById[String(r[1])]=true;});
+    const existingBySession={};
+    function classDate_(value){
+      if(value instanceof Date)return Utilities.formatDate(value,'Asia/Taipei','yyyy-MM-dd');
+      const text=String(value||'').trim();
+      const m=/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/.exec(text);
+      return m?m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0'):text;
+    }
     for(const previousSheet of reportSheets_('personalClass')){
       if(previousSheet.getLastRow()<2)continue;
       ensureSchema_(previousSheet,'personalClass');
-      const data=previousSheet.getRange(2,4,previousSheet.getLastRow()-1,TYPES.personalClass.fields.length).getDisplayValues();
-      const ids=previousSheet.getRange(2,1,previousSheet.getLastRow()-1,1).getDisplayValues();
-      data.forEach((v,i)=>{
-        if(canceled[String(ids[i][0])])return;
-        const obj={};TYPES.personalClass.fields.forEach((key,j)=>obj[key]=v[j]);
-        if(String(obj.unit).trim()===String(p.unit).trim()&&String(obj.district).trim()===String(p.district).trim()&&
-           String(obj.mentor).trim()===String(p.mentor).trim()&&String(obj.student).trim()===String(p.student).trim()&&
-           String(obj.classType).trim()===String(p.classType).trim()&&requested.has(String(obj.session).trim()))
-          throw new Error('同一班員已回報過第'+obj.session+'堂；請先查詢或申請修改，不可重複整批送出');
+      const width=headersFor_('personalClass').length;
+      const records=previousSheet.getRange(2,1,previousSheet.getLastRow()-1,width).getValues();
+      records.forEach(record=>{
+        const id=String(record[0]||'').trim();if(!id||indexStatus[id]==='已取消')return;
+        const obj={};TYPES.personalClass.fields.forEach((key,j)=>obj[key]=record[j+3]);
+        if(String(obj.unit).trim()!==String(p.unit).trim()||String(obj.district).trim()!==String(p.district).trim()||
+           String(obj.mentor).trim()!==String(p.mentor).trim()||String(obj.student).trim()!==String(p.student).trim()||
+           String(obj.classType).trim()!==String(p.classType).trim())return;
+        const number=Number(obj.session);
+        if(!Number.isInteger(number)||number<1||number>count)return;
+        if(existingBySession[number])throw new Error('第'+number+'堂有多筆有效回報，請管理員核對後再補登');
+        existingBySession[number]={id,date:classDate_(obj.eventDate),pending:!!pendingById[id]};
       });
     }
+    const missing=[];
+    for(let i=0;i<count;i++){
+      const old=existingBySession[i+1];
+      if(!old){missing.push(i);continue;}
+      if(old.pending)throw new Error('第'+(i+1)+'堂有待審核申請，請管理員處理完成後再補登');
+      if(old.date!==classDate_(dates[i]))
+        throw new Error('第'+(i+1)+'堂已有回報，原日期 '+old.date+'，這次填寫 '+dates[i]+'。請使用原日期，或先申請修改該堂日期');
+    }
+    const existingSessions=Object.keys(existingBySession).map(Number).sort((a,b)=>a-b);
+    if(!missing.length)return {ok:true,group:true,alreadyComplete:true,
+      existingSessions,addedSessions:[],qualifiedPeople:1,qualifiedLevel:String(p.classType),
+      receipts:[]};
     const when=new Date(),dest=reportSheet_('personalClass',reportYear_(when));
     const prepared=[],photoFolder=photosFolder_();
-    for(let i=0;i<count;i++){
+    for(const i of missing){
       const id=Utilities.getUuid(),pass=issueSecret_();
       const urls=storePhotos_([files[i]],id,created,photoFolder);
       prepared.push({id,pass,session:i+1,date:dates[i],
         row:rowFor_('personalClass',rows[i],id,urls,when)});
     }
-    const last=dest.getLastRow(),lastIndex=idx.getLastRow();
-    if(dest.getMaxRows()<last+count)dest.insertRowsAfter(dest.getMaxRows(),last+count-dest.getMaxRows());
-    if(idx.getMaxRows()<lastIndex+count)idx.insertRowsAfter(idx.getMaxRows(),lastIndex+count-idx.getMaxRows());
-    dest.getRange(last+1,1,count,headersFor_('personalClass').length)
+    const amount=prepared.length,last=dest.getLastRow(),lastIndex=idx.getLastRow();
+    if(dest.getMaxRows()<last+amount)
+      dest.insertRowsAfter(dest.getMaxRows(),last+amount-dest.getMaxRows());
+    if(idx.getMaxRows()<lastIndex+amount)
+      idx.insertRowsAfter(idx.getMaxRows(),lastIndex+amount-idx.getMaxRows());
+    dest.getRange(last+1,1,amount,headersFor_('personalClass').length)
       .setValues(prepared.map(o=>o.row));
     committed=true;
     try{
-      idx.getRange(lastIndex+1,1,count,INDEX_HEADERS.length)
+      idx.getRange(lastIndex+1,1,amount,INDEX_HEADERS.length)
         .setValues(prepared.map(o=>[o.id,'personalClass',o.pass.salt,o.pass.hash,'已回報',1,when,when]));
     }catch(err){
-      throw new Error('進階班原始回報可能已儲存，但建立查詢索引失敗；請勿重新送出，請管理員核對原始表及回報索引');
+      throw new Error('部分原始回報可能已儲存，但建立查詢索引失敗；請勿重新送出，請管理員核對原始表及回報索引');
     }
-    // 寫入成功後才標色；即使 Google Sheets 著色失敗，也不可請使用者重送。
-    try{markPersonalClassDateReview_(dest,last+1,dates,byDate);}
+    // 只標記這次新增的堂次；保留已存在堂次上的審核標註。
+    try{markPersonalClassDateReview_(dest,last+1,missing.map(i=>dates[i]),byDate);}
     catch(e){Logger.log('個人進階班同日堂次標色待補：'+String(e.message||e));}
-    return {ok:true,group:true,qualifiedPeople:1,qualifiedLevel:String(p.classType),receipts:prepared.map(o=>({
-      id:o.id,lookupPassword:o.pass.password,session:o.session,eventDate:o.date
-    }))};
+    return {ok:true,group:true,qualifiedPeople:1,qualifiedLevel:String(p.classType),
+      existingSessions,addedSessions:prepared.map(o=>o.session),
+      receipts:prepared.map(o=>({
+        id:o.id,lookupPassword:o.pass.password,session:o.session,eventDate:o.date
+      }))};
   }finally{
     // Once written, NEVER delete the pictures: original report rows may reference them.
     if(!committed)created.forEach(file=>{try{file.setTrashed(true);}catch(ignore){}});
