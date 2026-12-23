@@ -752,7 +752,7 @@ function submitPersonalClassBatch_(p){
       if(oldDates.has(day))return;
       const n=(newDateCounts[day]||0)+1;
       newDateCounts[day]=n;
-      if(n<=4)missing.push(i); // fifth and later are sent to the review list, not credited.
+      missing.push(i); // same-day fifth and later are preserved for admin review; scoring caps at four.
     });
     const usedSessions=new Set(existingSessions);
     const sessionForIndex={};
