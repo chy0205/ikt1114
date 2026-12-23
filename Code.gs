@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-first-reporter-20261223-v16';
+const API_BUILD='personal-class-first-reporter-colors-20261223-v17';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -438,6 +438,20 @@ function markPersonalClassDateReview_(sh,firstRow,dates,counts){
   });
 }
 
+/** Orange review mark for dates already attributed to an earlier mentor. */
+function markPersonalClassPreclaimedDays_(sh,firstRow,prepared,claimedDates){
+  const dateColumn=4+TYPES.personalClass.fields.indexOf('eventDate');
+  prepared.forEach((entry,i)=>{
+    const owner=claimedDates[entry.date];
+    if(!owner)return;
+    const row=firstRow+i;
+    sh.getRange(row,dateColumn).setBackground('#f9cb9c').setFontColor('#783f04');
+    const cell=sh.getRange(row,1),old=String(cell.getNote()||'');
+    const message='【成全者先回報認列】\n'+entry.date+' 已由較早回報的成全者「'+owner+
+      '」優先認列；本筆保留供管理員核對，不再增加這位成全者的有效堂數。';
+    if(!old.includes('【成全者先回報認列】'))cell.setNote((old?old+'\n':'')+message);
+  });
+}
 function submitPersonalClassBatch_(p){
   if(!p||p.type!=='personalClass')throw new Error('回報類別必須是個人成全進階班');
   const limits={'禮行':6,'義理':8,'仁德':10};
@@ -512,6 +526,21 @@ function submitPersonalClassBatch_(p){
     const now=new Date();
     const upcoming=missing.map(i=>({id:'new-'+(i+1),submittedAt:now,
       obj:Object.assign({},rows[i],{session:i+1})}));
+    // 跨成全者搶先認列的上課日：先回報者優先，後報者日期橘色提示。
+    const claimedDates={};
+    allStudentEntries.slice().sort((a,b)=>{
+      const x=new Date(a.submittedAt).getTime(),y=new Date(b.submittedAt).getTime();
+      return x-y||String(a.id).localeCompare(String(b.id));
+    }).forEach(entry=>{
+      const day=personalClassDateKey_(entry.obj.eventDate);
+      if(!claimedDates[day])claimedDates[day]=String(entry.obj.mentor).trim();
+    });
+    const preclaimedDates={};
+    missing.forEach(i=>{
+      const day=personalClassDateKey_(dates[i]);
+      if(claimedDates[day]&&claimedDates[day]!==String(p.mentor).trim())
+        preclaimedDates[day]=claimedDates[day];
+    });
     const credit=personalClassCreditGroups_(allStudentEntries.concat(upcoming))
       .find(g=>g.unit===String(p.unit).trim()&&g.district===String(p.district).trim()&&
         g.mentor===String(p.mentor).trim()&&g.student===String(p.student).trim()&&
@@ -540,7 +569,8 @@ function submitPersonalClassBatch_(p){
     }catch(err){
       throw new Error('回報可能已寫入但建立查詢索引失敗；請勿重送，請管理員核對原始表及回報索引');
     }
-    try{markPersonalClassDateReview_(dest,last+1,prepared.map(o=>o.date),datesForScore);}
+    try{markPersonalClassDateReview_(dest,last+1,prepared.map(o=>o.date),datesForScore);
+      markPersonalClassPreclaimedDays_(dest,last+1,prepared,preclaimedDates);}
     catch(e){Logger.log('進階班日期標色待補：'+String(e.message||e));}
     return {ok:true,group:true,qualifiedPeople,qualifiedLevel:String(p.classType),
       existingSessions,addedSessions:prepared.map(o=>o.session),effectiveSessions,requiredSessions:count,
