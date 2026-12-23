@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-history-edits-20261224-v22';
+const API_BUILD='personal-class-partial-lesson-submit-20261224-v23';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -776,8 +776,9 @@ function submitPersonalClassBatch_(p){
   const count=limits[String(p.classType||'').trim()];
   if(!count)throw new Error('進階班類別不正確');
   const dates=p.dates,files=p.files;
-  if(!Array.isArray(dates)||dates.length!==count||!Array.isArray(files)||files.length!==count)
-    throw new Error(p.classType+'必須填寫'+count+'堂上課日期及上傳'+count+'張對應照片');
+  if(!Array.isArray(dates)||dates.length<1||dates.length>count||
+     !Array.isArray(files)||files.length!==dates.length)
+    throw new Error(p.classType+'每次可回報1至'+count+'堂，且每個已填日期需對應1張照片');
   // 前端不阻止相同日期；由管理員依原始試算表的橘色標註人工核對。
   const byDate={};
   dates.forEach(date=>{
@@ -799,7 +800,7 @@ function submitPersonalClassBatch_(p){
   try{
     const gate=reportGateDetails_().personalClass;
     if(!gate||!gate.enabled)throw new Error('「個人成全進階班」目前暫停回報。原因：'+(gate&&gate.reason||REPORT_GATE_DEFAULT_REASON_));
-    // 一次完整提交禮行6／義理8／仁德10堂，代表該班別「達標班員1人」。
+    // 一次可以提交1至N堂；只有累計滿6／8／10堂才算達標班員1人。
     // 為相容舊表，每堂沿用一筆證明紀錄；統計／領獎按同區成全者＋班員＋班別去重，只計1人。
     // 依成全者、班員、班別及區域逐人累計不同堂次，同一天最多認列四堂。
     // 已存日期保留；新日期可以新增下一堂次，即使之前已填滿整張6／8／10堂表單。
