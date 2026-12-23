@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-review-hide-resolved-20261224-v21';
+const API_BUILD='personal-class-history-edits-20261224-v22';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -1339,23 +1339,49 @@ function requestChange_(p){
   if(!['modify','cancel'].includes(action))throw new Error('申請類型無效');
   const reason=String(p.reason||'').trim().slice(0,500);
   if(reason.length<4)throw new Error('請填寫修改或取消原因（至少4字）');
+  const replacement=p.files||[];
+  if(!Array.isArray(replacement)||replacement.length>1)
+    throw new Error('每堂歷史進階班回報最多只能更換1張照片');
+  if(replacement.length&&(action!=='modify'||type!=='personalClass'))
+    throw new Error('歷史照片更換功能僅開放個人成全進階班的修改申請');
+  if(replacement.length){
+    const f=replacement[0];
+    if(!f||!/^image\/(jpeg|png|webp|heic|heif)$/.test(String(f.mimeType))||
+      typeof f.data!=='string'||f.data.length>Math.ceil(CONFIG.MAX_FILE_BYTES*4/3)+100)
+      throw new Error('照片格式或大小不正確（單張最多5MB）');
+  }
   const lock=LockService.getScriptLock();lock.waitLock(30000);
+  let committed=false;
+  const created=[];
   try{
-    // 重新核對最新狀態與版本，避免同時送出多個修改申請。
     const latest=findIndex_(id);
-    if(!latest||String(latest.values[4])==='已取消'||pendingChange_(id))throw new Error('已有待審核申請或回報已取消');
+    if(!latest||String(latest.values[4])==='已取消'||pendingChange_(id))
+      throw new Error('已有待審核申請或回報已取消');
     const report=findReport_(type,id);
     if(!report)throw new Error('找不到原始資料');
-    const patch=action==='modify'?p.changes:{};
-    if(action==='modify')validateChange_(type,report.values,patch);
-    if(Number(p.version)!==Number(latest.values[5]))throw new Error('回報資料已更新，請重新查詢後修改');
+    const patch=action==='modify'?(p.changes||{}):{};
+    if(action==='modify'){
+      if(Object.keys(patch).length)validateChange_(type,report.values,patch);
+      else if(!replacement.length)throw new Error('請修改至少一個欄位或上傳替換照片');
+    }
+    if(Number(p.version)!==Number(latest.values[5]))
+      throw new Error('回報資料已更新，請重新查詢後修改');
     const requestId=Utilities.getUuid();
-    changeSheet_().appendRow([requestId,id,action,Number(latest.values[5]),JSON.stringify(report.values),
-      JSON.stringify(patch),safeText_(reason),'[]','待審核',new Date(),'','','']);
+    // Store replacement photos as pending evidence; original photos remain untouched.
+    // Do not trash evidence after the review request has been committed.
+    const urls=replacement.length?storePhotos_(replacement,'change_'+requestId,created):[];
+    changeSheet_().appendRow([requestId,id,action,Number(latest.values[5]),
+      JSON.stringify(report.values),JSON.stringify(patch),safeText_(reason),
+      JSON.stringify(urls),'待審核',new Date(),'','','']);
+    committed=true;
     markReportStatusSafely_(type,id,'待審核',action==='cancel'?'取消':'修改');
-    return {ok:true,requestId,status:'待審核'};
-  }finally{lock.releaseLock();}
+    return {ok:true,requestId,status:'待審核',replacementPhotoCount:urls.length};
+  }finally{
+    if(!committed)created.forEach(file=>{try{file.setTrashed(true);}catch(ignore){}});
+    lock.releaseLock();
+  }
 }
+
 /**
  * 只可由管理員登入 Apps Script 編輯器，從函式手動呼叫。
  * 不存在任何公開 API action 可執行核准。
@@ -1408,7 +1434,8 @@ function reviewChangeRequest(requestId,decision,note){
     }
     const stamp=new Date();
     // 先留下不可省略的審核軌跡，再修改原始工作表。
-    auditSheet_().appendRow([stamp,decision,String(r[1]),requestId,admin,JSON.stringify(report.values),JSON.stringify(after),safeText_(note||'')]);
+    auditSheet_().appendRow([stamp,decision,String(r[1]),requestId,admin,JSON.stringify(report.values),JSON.stringify(after),
+      safeText_(note||'')+(photoUrls.length?'\n原照片：'+report.photos.join('\n')+'\n新照片：'+photoUrls.join('\n'):'')]);
     if(decision==='approve'&&String(r[2])==='modify'){
       const type=String(idx.values[1]),fields=TYPES[type].fields;
       if(Object.keys(patches).length){
