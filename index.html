@@ -81,7 +81,10 @@ textarea{width:100%;font:inherit;font-size:16px;padding:12px 14px;border:1px sol
     </div>
     <form id="changeForm" class="hidden lookup-card">
       <h3 id="changeHeading" style="margin:0 0 10px">提出修改申請</h3>
-      <p class="muted-note">送出後需由管理員審核，核准前原始成績不會改變。照片如需更換，請先聯絡管理員處理。</p>
+      <p class="muted-note">可修改上課日期、成全者、班員、班別及堂次；也可只更換這一堂的照片。送出後需由管理員核准才生效，舊照片仍保留供查核。</p>
+      <div id="personalClassReplacement" class="field hidden"><label for="editReplacementPhoto">替換這一堂的照片（選填，最多1張／5MB）</label>
+        <input id="editReplacementPhoto" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif">
+        <p id="editPhotoHint" class="muted-note">不選擇照片，會保留原本的照片。</p></div>
       <div id="editableFields" class="compact-fields"></div>
       <div class="field"><label for="changeReason">申請原因 *</label><input id="changeReason" required maxlength="500" placeholder="請具體說明填錯或需要取消的原因"></div>
       <div class="button-row"><button type="submit" id="sendChange">送出申請</button><button type="button" id="closeChange" class="button-outline">返回</button></div>
@@ -785,6 +788,9 @@ function openChangeForm(mode){
   el('changeHeading').textContent=mode==='cancel'?'申請取消此筆回報':'申請修改回報資料';
   const area=el('editableFields');area.replaceChildren();
   if(mode==='modify')for(const key of TYPES[foundReport.type].filter(k=>k!=='files'))area.append(createEditField(key,foundReport.fields[key]));
+  el('personalClassReplacement').classList.toggle('hidden',mode!=='modify'||foundReport.type!=='personalClass');
+  el('editReplacementPhoto').value='';
+  el('editPhotoHint').textContent='不選擇照片，會保留原本的照片。';
   el('changeReason').value='';
   el('sendChange').textContent=mode==='cancel'?'送出取消申請':'送出修改申請';
 }
@@ -848,12 +854,26 @@ el('changeForm').addEventListener('submit',async e=>{
     const value=el('edit-'+key).value.trim();
     if(value!==String(foundReport.fields[key]||''))changes[key]=value;
   }
-  if(changeMode==='modify'&&!Object.keys(changes).length){statusMessage('lookupStatus','尚未修改任何欄位。',true);return;}
-  if(!confirm(changeMode==='cancel'?'確定送出取消申請？核准後不會刪除原始紀錄。':'確定送出修改申請？管理員核准前不會改動原始資料。'))return;
+  const photo=(foundReport.type==='personalClass'&&changeMode==='modify')?
+    el('editReplacementPhoto').files[0]:null;
+  if(changeMode==='modify'&&!Object.keys(changes).length&&!photo){
+    statusMessage('lookupStatus','尚未修改欄位或選擇替換照片。',true);return;
+  }
+  if(photo&&(photo.size>5*1024*1024||!['image/jpeg','image/png','image/webp','image/heic','image/heif'].includes(photo.type))){
+    statusMessage('lookupStatus','替換照片必須是支援的圖片格式，每張不能超過5MB。',true);return;
+  }
+  if(!confirm(changeMode==='cancel'?'確定送出取消申請？核准後不會刪除原始紀錄。':'確定送出修改申請？管理員核准前不會改動原始資料與照片。'))return;
   const button=el('sendChange');button.disabled=true;
   try{
+    const files=[];
+    if(photo){
+      statusMessage('lookupStatus','正在準備替換照片，請勿關閉頁面…');
+      const ready=await compressPersonalClassPhoto_(photo);
+      files.push({mimeType:ready.type,data:await base64(ready)});
+    }
+    statusMessage('lookupStatus','正在送出修改申請，請勿重複送出…');
     const result=await apiPost({action:'changeRequest',id:el('lookupId').value.trim(),lookupPassword:el('lookupPassword').value,
-      version:foundReport.version,changeType:changeMode,changes,reason:el('changeReason').value});
+      version:foundReport.version,changeType:changeMode,changes,reason:el('changeReason').value,files});
     foundReport.hasPendingRequest=true;renderLookup(foundReport);
     statusMessage('lookupStatus','申請已送出，狀態：待審核。申請編號：'+result.requestId);
   }catch(err){statusMessage('lookupStatus',err.message,true);button.disabled=false;}
