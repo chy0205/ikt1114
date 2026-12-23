@@ -1562,9 +1562,71 @@ function resetLookupPassword(reportId,verificationNote){
  * 注意：直接在 Apps Script 編輯器按「執行」，不會有試算表 UI 可顯示。
  * 獨立型 Apps Script 專案無法使用 SpreadsheetApp.getUi()。
  */
+/**
+ * Admin-only, read-only snapshot of historical personal-class sessions.
+ * Search by either mentor or student; optional class selection in Sheets filters.
+ * Original sheets, photos, audit and award records are never modified.
+ */
+function adminSearchPersonalClassHistory(){
+  requireAdmin_();
+  const ui=SpreadsheetApp.getUi();
+  const prompt=ui.prompt('查詢個人進階班歷史回報',
+    '輸入成全者或班員姓名關鍵字（至少1字）。會查詢所有年度的個人進階班回報。',
+    ui.ButtonSet.OK_CANCEL);
+  if(prompt.getSelectedButton()!==ui.Button.OK)return;
+  const search=prompt.getResponseText().trim();
+  if(!search||search.length>120)throw new Error('請輸入1至120字的姓名關鍵字');
+  const shIndex=indexSheet_(),statuses={};
+  if(shIndex.getLastRow()>1)
+    shIndex.getRange(2,1,shIndex.getLastRow()-1,5).getValues()
+      .forEach(row=>{if(row[0])statuses[String(row[0])]=String(row[4]||'已回報');});
+  const rows=[];
+  for(const sh of reportSheets_('personalClass')){
+    if(sh.getLastRow()<2)continue;
+    ensureSchema_(sh,'personalClass');
+    const values=sh.getRange(2,1,sh.getLastRow()-1,headersFor_('personalClass').length).getValues();
+    values.forEach((r,i)=>{
+      const id=String(r[0]||'').trim();if(!id)return;
+      const p={};TYPES.personalClass.fields.forEach((key,j)=>p[key]=r[j+3]);
+      if(!String(p.mentor||'').includes(search)&&!String(p.student||'').includes(search))return;
+      rows.push([sh.getName(),i+2,p.country,p.unit,p.district,p.mentor,p.student,
+        p.classType,personalClassDateKey_(p.eventDate),Number(p.session)||'',
+        r[1],statuses[id]||'舊版無索引',id,String(r[r.length-1]||'')]);
+    });
+  }
+  rows.sort((a,b)=>String(a[5]).localeCompare(String(b[5]),'zh-Hant')||
+    String(a[6]).localeCompare(String(b[6]),'zh-Hant')||
+    String(a[8]).localeCompare(String(b[8]))||Number(a[9])-Number(b[9]));
+  const headers=['來源工作表','原始列號','國家','單位','區域','成全者','班員','班別',
+    '上課日期','堂次','提交時間','狀態','回報編號','照片連結'];
+  const ss=sheet_(),name='個人進階班歷史查詢';
+  let output=ss.getSheetByName(name);
+  if(!output)output=ss.insertSheet(name);
+  if(output.getMaxColumns()<headers.length)
+    output.insertColumnsAfter(output.getMaxColumns(),headers.length-output.getMaxColumns());
+  const current=output.getRange(1,1,1,headers.length).getDisplayValues()[0];
+  if(current.some(Boolean)&&current.some((x,i)=>x!==headers[i]))
+    throw new Error('歷史查詢工作表表頭已更動，為避免覆寫已停止');
+  if(output.getMaxRows()<rows.length+1)
+    output.insertRowsAfter(output.getMaxRows(),rows.length+1-output.getMaxRows());
+  if(output.getLastRow()>1)
+    output.getRange(2,1,output.getLastRow()-1,headers.length).clearContent();
+  output.getRange(1,1,1,headers.length).setValues([headers]).setFontWeight('bold')
+    .setBackground('#dcece5');
+  if(rows.length){
+    output.getRange(2,1,rows.length,headers.length).setValues(rows);
+    output.getRange(2,11,rows.length,1).setNumberFormat('yyyy/MM/dd HH:mm:ss');
+  }
+  output.setFrozenRows(1);
+  ui.alert('歷史回報查詢完成','查詢「'+search+'」找到'+rows.length+
+    '筆，上課日期、回報編號與照片已整理至「'+name+'」。要修正請使用該筆UUID的修改申請；照片更換須管理員審核。',
+    ui.ButtonSet.OK);
+  return {ok:true,count:rows.length};
+}
 function onOpen(e){
   SpreadsheetApp.getUi().createMenu('管理員工具')
     .addItem('查詢回報編號…','adminLookupSelected')
+    .addItem('依姓名查個人進階班歷史堂次…','adminSearchPersonalClassHistory')
     .addItem('重設回報查詢密碼…','resetLookupPasswordSelected')
     .addSeparator()
     .addItem('審核修改／取消申請…','adminReviewPending')
