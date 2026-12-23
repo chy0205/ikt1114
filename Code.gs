@@ -578,11 +578,19 @@ function personalClassReviewFingerprint_(group){
   return group.map(x=>String(x.id)).sort().join('|');
 }
 function adminHideSelectedPersonalClassReviewGroup(){
-  const admin=requireAdmin_(),ui=SpreadsheetApp.getUi(),ss=sheet_(),sh=ss.getActiveSheet();
+  const admin=requireAdmin_(),ui=SpreadsheetApp.getUi();
+  // UI 選取狀態必須從使用者目前操作的試算表取得，不能由 openById() 取得。
+  const activeSS=SpreadsheetApp.getActiveSpreadsheet();
+  if(!activeSS||activeSS.getId()!==CONFIG.SPREADSHEET_ID)
+    throw new Error('請從指定回報試算表的「管理員工具」選單執行此功能');
+  const activeRange=activeSS.getActiveRange();
+  const sh=activeRange?activeRange.getSheet():null;
   if(!sh||sh.getName()!==PERSONAL_CLASS_SAME_DAY_SHEET_)
     throw new Error('請先切換到「個人進階班同日回報核對」，選取要標記已處理的任一資料列');
-  const targetRow=sh.getActiveRange().getRow();
+  const targetRow=activeRange.getRow();
   if(targetRow<2)throw new Error('請選取資料列，不能選表頭');
+  if(targetRow>sh.getLastRow()||!String(sh.getRange(targetRow,17).getValue()||'').trim())
+    throw new Error('請選取有回報資料的資料列，不要選取空白列');
   const selected=sh.getRange(targetRow,1,1,18).getValues()[0];
   const [,,unit,district,student,level,rawDate]=selected;
   const day=personalClassDateKey_(rawDate);
