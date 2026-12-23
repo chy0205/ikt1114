@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-first-reporter-backfill-20261223-v18';
+const API_BUILD='personal-class-same-day-review-20261223-v19';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -536,6 +536,136 @@ function syncPersonalClassPriorityMarks(){
     return {ok:true,checked:all.length,marked,restored};
   }finally{lock.releaseLock();}
 }
+/**
+ * 管理員專用：跨年度產生「同一位班員、同班別、同日期」至少兩筆回報的核對清冊。
+ * 這是唯讀來源的衍生報表，不以同日兩堂直接判定灌水。
+ * 可見照片連結、原始列、提交先後、取消／待審核等，供核實是否同堂重填。
+ */
+const PERSONAL_CLASS_SAME_DAY_SHEET_='個人進階班同日回報核對';
+const PERSONAL_CLASS_SAME_DAY_HEADERS_=[
+  '同日核對組別','國家／地區','單位','區域','班員','班別','上課日期','當日回報筆數',
+  '提交順位','成全者','堂次','提交時間','回報狀態','核對提示',
+  '原始工作表','原始列號','回報編號','照片連結'
+];
+function buildPersonalClassSameDayReview_(){
+  requireAdmin_();
+  const lock=LockService.getScriptLock();lock.waitLock(30000);
+  try{
+    const idx=indexSheet_(),status={},pending={};
+    if(idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues()
+      .forEach(r=>{if(r[0])status[String(r[0])]=String(r[4]||'已回報');});
+    const changes=changeSheet_();
+    if(changes.getLastRow()>1)changes.getRange(2,1,changes.getLastRow()-1,9).getValues()
+      .forEach(r=>{if(r[1]&&String(r[8])==='待審核')pending[String(r[1])]=true;});
+    const groups={},seen={};
+    for(const sh of reportSheets_('personalClass')){
+      if(sh.getLastRow()<2)continue;
+      ensureSchema_(sh,'personalClass');
+      const records=sh.getRange(2,1,sh.getLastRow()-1,headersFor_('personalClass').length).getValues();
+      records.forEach((record,i)=>{
+        const id=String(record[0]||'').trim();if(!id)return;
+        if(seen[id])throw new Error('回報編號重複，停止產生核對清冊：'+id);
+        seen[id]=true;
+        const obj={};TYPES.personalClass.fields.forEach((k,j)=>obj[k]=record[j+3]);
+        const day=personalClassDateKey_(obj.eventDate),submitted=record[1];
+        const time=submitted instanceof Date?submitted.getTime():new Date(submitted).getTime();
+        if(!Number.isFinite(time))throw new Error('回報時間無效：'+id);
+        const key=JSON.stringify([String(obj.unit||'').trim(),String(obj.district||'').trim(),
+          String(obj.student||'').trim(),String(obj.classType||'').trim(),day]);
+        if(!groups[key])groups[key]=[];
+        groups[key].push({
+          id,day,obj,time,submitted,sheet:sh.getName(),sourceRow:i+2,
+          state:status[id]||'舊版無索引',hasPending:!!pending[id],
+          photo:String(record[record.length-1]||'')
+        });
+      });
+    }
+    const rows=[],hints={preclaimed:[],sameMentor:[],canceled:[],pending:[]};
+    let groupCount=0,activeGroups=0;
+    Object.entries(groups).sort((a,b)=>a[0].localeCompare(b[0],'zh-Hant')).forEach(([key,group])=>{
+      if(group.length<2)return;
+      groupCount++;
+      group.sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id));
+      const active=group.filter(x=>x.state!=='已取消');
+      if(active.length>=2)activeGroups++;
+      const first=active[0]||null,firstMentor=first?String(first.obj.mentor||'').trim():'';
+      const mentorCount={},sessionsByMentor={};
+      group.forEach(x=>{
+        const mentor=String(x.obj.mentor||'').trim();
+        if(x.state==='已取消')return;
+        mentorCount[mentor]=(mentorCount[mentor]||0)+1;
+        const session=String(x.obj.session||'');
+        const bySession=sessionsByMentor[mentor]||(sessionsByMentor[mentor]={});
+        bySession[session]=(bySession[session]||0)+1;
+      });
+      group.forEach((x,i)=>{
+        const mentor=String(x.obj.mentor||'').trim();
+        let tip='';
+        let category='sameMentor';
+        if(x.state==='已取消'){tip='已取消；保留紀錄供核對，不參與先回報認列';category='canceled';}
+        else if(firstMentor&&mentor!==firstMentor){
+          tip='較晚成全者：同日期已由「'+firstMentor+'」較早回報，這筆不重複認列';
+          category='preclaimed';
+        }else if(sessionsByMentor[mentor]&&sessionsByMentor[mentor][String(x.obj.session)]>1){
+          tip='同成全者、同日期、同堂次出現多筆：優先核對是否重填';
+        }else if(mentorCount[mentor]>4){
+          tip='同成全者同日超過4筆：核對是否真的上了不同堂課';
+        }else if(mentorCount[mentor]>1){
+          tip='同成全者同日期多筆：核對照片是否為不同堂課，不直接判定重複';
+        }else tip='此日期有多位成全者回報，依先報者優先認列';
+        if(x.hasPending){tip+='；該筆另有待審核申請';category='pending';}
+        const outputRow=rows.length+2;
+        hints[category].push('N'+outputRow);
+        rows.push([
+          '第'+groupCount+'組',String(x.obj.country||''),String(x.obj.unit||''),
+          String(x.obj.district||''),String(x.obj.student||''),String(x.obj.classType||''),x.day,
+          group.length,i+1,mentor,Number(x.obj.session)||'',x.submitted,
+          x.state+(x.hasPending?'／待審核':''),tip,x.sheet,x.sourceRow,x.id,x.photo
+        ]);
+      });
+    });
+    const ss=sheet_();let output=ss.getSheetByName(PERSONAL_CLASS_SAME_DAY_SHEET_);
+    if(!output)output=ss.insertSheet(PERSONAL_CLASS_SAME_DAY_SHEET_);
+    // Only overwrite the dedicated derived review sheet, never an original report or award tab.
+    const oldHeader=output.getRange(1,1,1,PERSONAL_CLASS_SAME_DAY_HEADERS_.length).getDisplayValues()[0];
+    if(oldHeader.some(Boolean)&&oldHeader.some((v,i)=>v!==PERSONAL_CLASS_SAME_DAY_HEADERS_[i]))
+      throw new Error('「'+PERSONAL_CLASS_SAME_DAY_SHEET_+'」表頭已被更改，停止覆寫。請先核對');
+    if(output.getMaxRows()<rows.length+1)
+      output.insertRowsAfter(output.getMaxRows(),rows.length+1-output.getMaxRows());
+    if(output.getMaxColumns()<PERSONAL_CLASS_SAME_DAY_HEADERS_.length)
+      output.insertColumnsAfter(output.getMaxColumns(),PERSONAL_CLASS_SAME_DAY_HEADERS_.length-output.getMaxColumns());
+    if(output.getLastRow()>1)
+      output.getRange(2,1,output.getLastRow()-1,PERSONAL_CLASS_SAME_DAY_HEADERS_.length).clearContent().clearFormat();
+    output.getRange(1,1,1,PERSONAL_CLASS_SAME_DAY_HEADERS_.length).setValues([PERSONAL_CLASS_SAME_DAY_HEADERS_]);
+    if(rows.length){
+      output.getRange(2,1,rows.length,PERSONAL_CLASS_SAME_DAY_HEADERS_.length).setValues(rows);
+      output.getRange(2,12,rows.length,1).setNumberFormat('yyyy/MM/dd HH:mm:ss');
+      for(const [category,bg,fg] of [
+        ['preclaimed','#f9cb9c','#783f04'],
+        ['sameMentor','#fff2cc','#7f6000'],
+        ['pending','#fff1b8','#6d5200'],
+        ['canceled','#f4d9dd','#8d333e']
+      ])for(let i=0;i<hints[category].length;i+=300)
+        output.getRangeList(hints[category].slice(i,i+300)).setBackground(bg).setFontColor(fg);
+    }
+    output.setFrozenRows(1);
+    output.getRange(1,1,1,PERSONAL_CLASS_SAME_DAY_HEADERS_.length)
+      .setBackground('#dcece5').setFontWeight('bold');
+    output.getRange(1,1,Math.max(1,rows.length+1),PERSONAL_CLASS_SAME_DAY_HEADERS_.length).setWrap(false);
+    output.autoResizeColumns(1,14);
+    return {ok:true,groups:groupCount,activeGroups,records:rows.length,url:ss.getUrl()+'#gid='+output.getSheetId()};
+  }finally{lock.releaseLock();}
+}
+function adminBuildPersonalClassSameDayReviewPrompt(){
+  requireAdmin_();
+  const result=buildPersonalClassSameDayReview_();
+  SpreadsheetApp.getUi().alert('個人進階班同日回報清冊',
+    '已建立／更新「'+PERSONAL_CLASS_SAME_DAY_SHEET_+'」：'+result.groups+'組同日期、共'+
+    result.records+'筆紀錄（其中'+result.activeGroups+'組有至少2筆未取消回報）。請核對照片及堂次。',
+    SpreadsheetApp.getUi().ButtonSet.OK);
+  return result;
+}
+
 function adminSyncPersonalClassPriorityMarksPrompt(){
   requireAdmin_();
   const ui=SpreadsheetApp.getUi();
@@ -1302,6 +1432,7 @@ function onOpen(e){
     .addItem('審核修改／取消申請…','adminReviewPending')
     .addItem('同步原始回報狀態顏色…','adminSyncReportStatusColorsPrompt')
     .addItem('標記個人進階班重複日期…','adminSyncPersonalClassPriorityMarksPrompt')
+    .addItem('產生個人進階班同日回報清冊…','adminBuildPersonalClassSameDayReviewPrompt')
     .addItem('成績、索引與照片健檢…','adminIntegrityCheckPrompt')
     .addItem('建立／檢查回報項目開關…','adminInitializeReportGatePrompt')
     .addItem('清空測試成績（正式啟用前）…','adminResetTestDataPrompt')
