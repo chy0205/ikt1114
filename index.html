@@ -460,8 +460,19 @@ function updatePersonalClassDateInputs_(){
   showSteps();
 }
 el('type').addEventListener('change',renderType);
-el('dynamic').addEventListener('input',updateProgress);
-el('dynamic').addEventListener('change',updateProgress);
+function syncPersonalClassPhotoRequirement_(){
+  if(typeField.value!=='personalClass')return;
+  const input=el('files');if(!input)return;
+  const dates=personalClassFilledDates_().length,photos=input.files.length;
+  input.setCustomValidity(!dates?'請至少填寫1個上課日期':
+    photos!==dates?'已填'+dates+'個日期，請上傳'+dates+'張對應照片':'');
+}
+el('dynamic').addEventListener('input',()=>{
+  syncPersonalClassPhotoRequirement_();updateProgress();
+});
+el('dynamic').addEventListener('change',()=>{
+  syncPersonalClassPhotoRequirement_();updateProgress();
+});
 async function loadOptions(){
   try {
     const r=await fetch(API_URL+'?action=options'),data=await r.json();
@@ -590,6 +601,7 @@ function openReportReview_(){
   if(!validateCountryChoice_()){
     el('country').reportValidity();return;
   }
+  syncPersonalClassPhotoRequirement_();
   if(!form.reportValidity())return;
   const values={};
   reportFields_(type).filter(k=>k!=='files').forEach(k=>values[k]=el(k).value.trim());
