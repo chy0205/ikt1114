@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-fill-missing-sessions-20261223-v13';
+const API_BUILD='personal-class-distinct-dates-20261223-v14';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -469,57 +469,56 @@ function submitPersonalClassBatch_(p){
     if(!gate||!gate.enabled)throw new Error('「個人成全進階班」目前暫停回報。原因：'+(gate&&gate.reason||REPORT_GATE_DEFAULT_REASON_));
     // 一次完整提交禮行6／義理8／仁德10堂，代表該班別「達標班員1人」。
     // 為相容舊表，每堂沿用一筆證明紀錄；統計／領獎按同區成全者＋班員＋班別去重，只計1人。
-    // 持鎖核對所有年度的有效堂次；已存在且日期一致者保留原記錄，不再上傳照片。
-    // 原日期不同、重複有效堂次或有待審核申請時，停止以免錯把照片配到舊回報。
+    // 以「區域、成全者、班員、班別、不同上課日期」累計。
+    // 同日多堂只算一次；先前有效日期保留，只新增還沒有的日期。
     const idx=indexSheet_(),indexStatus={},pendingById={};
     if(idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues()
       .forEach(r=>{if(r[0])indexStatus[String(r[0])]=String(r[4]||'已回報');});
     const change=changeSheet_();
     if(change.getLastRow()>1)change.getRange(2,1,change.getLastRow()-1,9).getValues()
       .forEach(r=>{if(r[1]&&String(r[8])==='待審核')pendingById[String(r[1])]=true;});
-    const existingBySession={};
-    function classDate_(value){
-      if(value instanceof Date)return Utilities.formatDate(value,'Asia/Taipei','yyyy-MM-dd');
-      const text=String(value||'').trim();
-      const m=/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/.exec(text);
-      return m?m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0'):text;
-    }
+    const existingDates={},usedSessions={};
     for(const previousSheet of reportSheets_('personalClass')){
       if(previousSheet.getLastRow()<2)continue;
       ensureSchema_(previousSheet,'personalClass');
-      const width=headersFor_('personalClass').length;
-      const records=previousSheet.getRange(2,1,previousSheet.getLastRow()-1,width).getValues();
+      const records=previousSheet.getRange(2,1,previousSheet.getLastRow()-1,headersFor_('personalClass').length).getValues();
       records.forEach(record=>{
         const id=String(record[0]||'').trim();if(!id||indexStatus[id]==='已取消')return;
         const obj={};TYPES.personalClass.fields.forEach((key,j)=>obj[key]=record[j+3]);
         if(String(obj.unit).trim()!==String(p.unit).trim()||String(obj.district).trim()!==String(p.district).trim()||
            String(obj.mentor).trim()!==String(p.mentor).trim()||String(obj.student).trim()!==String(p.student).trim()||
            String(obj.classType).trim()!==String(p.classType).trim())return;
-        const number=Number(obj.session);
-        if(!Number.isInteger(number)||number<1||number>count)return;
-        if(existingBySession[number])throw new Error('第'+number+'堂有多筆有效回報，請管理員核對後再補登');
-        existingBySession[number]={id,date:classDate_(obj.eventDate),pending:!!pendingById[id]};
+        const date=personalClassDateKey_(obj.eventDate);
+        if(pendingById[id])throw new Error('這位班員有上課紀錄正在等待審核，請管理員先處理');
+        existingDates[date]=true;
+        const session=Number(obj.session);
+        if(Number.isInteger(session)&&session>0&&session<=24)usedSessions[session]=true;
       });
     }
-    const missing=[];
-    for(let i=0;i<count;i++){
-      const old=existingBySession[i+1];
-      if(!old){missing.push(i);continue;}
-      if(old.pending)throw new Error('第'+(i+1)+'堂有待審核申請，請管理員處理完成後再補登');
-      if(old.date!==classDate_(dates[i]))
-        throw new Error('第'+(i+1)+'堂已有回報，原日期 '+old.date+'，這次填寫 '+dates[i]+'。請使用原日期，或先申請修改該堂日期');
-    }
-    const existingSessions=Object.keys(existingBySession).map(Number).sort((a,b)=>a-b);
+    const existingDateCount=Object.keys(existingDates).length;
+    const seenDates=Object.assign({},existingDates),missing=[];
+    dates.forEach((value,i)=>{
+      const day=personalClassDateKey_(value);
+      if(seenDates[day])return;
+      seenDates[day]=true;
+      missing.push({i,date:day});
+    });
+    const distinctDatesTotal=Object.keys(seenDates).length;
+    const qualifiedPeople=distinctDatesTotal>=count?1:0;
     if(!missing.length)return {ok:true,group:true,alreadyComplete:true,
-      existingSessions,addedSessions:[],qualifiedPeople:1,qualifiedLevel:String(p.classType),
-      receipts:[]};
+      existingDateCount,distinctDatesTotal,requiredDates:count,
+      addedSessions:[],qualifiedPeople,qualifiedLevel:String(p.classType),receipts:[]};
     const when=new Date(),dest=reportSheet_('personalClass',reportYear_(when));
     const prepared=[],photoFolder=photosFolder_();
-    for(const i of missing){
-      const id=Utilities.getUuid(),pass=issueSecret_();
+    for(const entry of missing){
+      const i=entry.i,id=Utilities.getUuid(),pass=issueSecret_();
+      const nextSession=Array.from({length:24},(_,j)=>j+1).find(n=>!usedSessions[n]);
+      if(!nextSession)throw new Error('這位班員已使用24個堂次編號，請管理員核對日期與紀錄');
+      usedSessions[nextSession]=true;
+      const record=Object.assign({},rows[i],{session:nextSession});
       const urls=storePhotos_([files[i]],id,created,photoFolder);
-      prepared.push({id,pass,session:i+1,date:dates[i],
-        row:rowFor_('personalClass',rows[i],id,urls,when)});
+      prepared.push({id,pass,session:nextSession,date:entry.date,
+        row:rowFor_('personalClass',record,id,urls,when)});
     }
     const amount=prepared.length,last=dest.getLastRow(),lastIndex=idx.getLastRow();
     if(dest.getMaxRows()<last+amount)
@@ -535,11 +534,11 @@ function submitPersonalClassBatch_(p){
     }catch(err){
       throw new Error('部分原始回報可能已儲存，但建立查詢索引失敗；請勿重新送出，請管理員核對原始表及回報索引');
     }
-    // 只標記這次新增的堂次；保留已存在堂次上的審核標註。
-    try{markPersonalClassDateReview_(dest,last+1,missing.map(i=>dates[i]),byDate);}
-    catch(e){Logger.log('個人進階班同日堂次標色待補：'+String(e.message||e));}
-    return {ok:true,group:true,qualifiedPeople:1,qualifiedLevel:String(p.classType),
-      existingSessions,addedSessions:prepared.map(o=>o.session),
+    try{markPersonalClassDateReview_(dest,last+1,prepared.map(o=>o.date),byDate);}
+    catch(e){Logger.log('個人進階班日期標色待補：'+String(e.message||e));}
+    return {ok:true,group:true,qualifiedPeople,qualifiedLevel:String(p.classType),
+      existingDateCount,distinctDatesTotal,requiredDates:count,
+      addedSessions:prepared.map(o=>o.session),
       receipts:prepared.map(o=>({
         id:o.id,lookupPassword:o.pass.password,session:o.session,eventDate:o.date
       }))};
@@ -2175,22 +2174,35 @@ function maxQualifiedPublicClass_(records){
 }
 
 const PERSONAL_CLASS_THRESHOLDS_={'禮行':6,'義理':8,'仁德':10};
+function personalClassDateKey_(date){
+  if(date instanceof Date){
+    if(!Number.isFinite(date.getTime()))throw new Error('個人進階班上課日期無效');
+    return Utilities.formatDate(date,'Asia/Taipei','yyyy-MM-dd');
+  }
+  const text=String(date===undefined||date===null?'':date).trim();
+  const m=/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/.exec(text);
+  if(!m)throw new Error('個人進階班上課日期不正確：'+text.slice(0,30));
+  const normalized=m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0');
+  const n=new Date(normalized+'T12:00:00Z');
+  if(!Number.isFinite(n.getTime())||n.toISOString().slice(0,10)!==normalized)
+    throw new Error('個人進階班上課日期無效：'+text);
+  return normalized;
+}
 function qualifiedPersonalClassCounts_(entries){
   const groups={};
   (entries||[]).forEach(entry=>{
     const obj=entry.obj||entry;
     const unit=String(obj.unit||'').trim(),district=String(obj.district||'').trim(),
       mentor=String(obj.mentor||'').trim(),student=String(obj.student||'').trim(),
-      level=String(obj.classType||'').trim(),session=Number(obj.session);
-    if(!unit||!district||!mentor||!student||!Object.prototype.hasOwnProperty.call(PERSONAL_CLASS_THRESHOLDS_,level)||
-      !Number.isInteger(session)||session<1||session>24)
-      throw new Error('個人成全進階班的區域、成全者、班員、班別或堂次不完整：'+String(entry.id||''));
+      level=String(obj.classType||'').trim(),date=personalClassDateKey_(obj.eventDate);
+    if(!unit||!district||!mentor||!student||!Object.prototype.hasOwnProperty.call(PERSONAL_CLASS_THRESHOLDS_,level))
+      throw new Error('個人成全進階班缺少區域、成全者、班員或班別：'+String(entry.id||''));
     const key=JSON.stringify([unit,district,mentor,student,level]);
-    if(!groups[key])groups[key]={unit,district,mentor,student,level,sessions:{}};
-    groups[key].sessions[session]=true;
+    if(!groups[key])groups[key]={unit,district,mentor,student,level,dates:{}};
+    groups[key].dates[date]=true;
   });
   return Object.values(groups).filter(group=>
-    Object.keys(group.sessions).length>=PERSONAL_CLASS_THRESHOLDS_[group.level]);
+    Object.keys(group.dates).length>=PERSONAL_CLASS_THRESHOLDS_[group.level]);
 }
 
 function settlementRows_(){
@@ -2832,22 +2844,41 @@ function awardClassSet_(id,obj,classes){
   classes[id]=[id,area,mentor,student,level,session];
 }
 function awardClassQualified_(classes){
-  const studentSessions={};
+  // 舊版「領獎個人班出席索引」保留六欄，不搬移、不清空既有領獎資料。
+  // 由原始回報 UUID 取得真實日期，而非以堂次流水號判斷是否達標。
+  const wanted=new Set(Object.keys(classes)),datesById={};
+  if(!wanted.size)return [];
+  reportSheets_('personalClass').forEach(sh=>{
+    if(sh.getLastRow()<2)return;
+    ensureSchema_(sh,'personalClass');
+    const records=sh.getRange(2,1,sh.getLastRow()-1,headersFor_('personalClass').length).getValues();
+    const dateAt=3+TYPES.personalClass.fields.indexOf('eventDate');
+    records.forEach(row=>{
+      const id=String(row[0]||'').trim();
+      if(!wanted.has(id))return;
+      if(datesById[id])throw new Error('個人班出席索引對應到重複原始回報：'+id);
+      datesById[id]=personalClassDateKey_(row[dateAt]);
+    });
+  });
+  const studentDates={};
   Object.values(classes).forEach(row=>{
-    const id=JSON.stringify([String(row[1]),String(row[2]),String(row[3]),String(row[4])]);
-    if(!studentSessions[id])studentSessions[id]={area:String(row[1]),mentor:String(row[2]),level:String(row[4]),sessions:{}};
-    studentSessions[id].sessions[String(row[5])]=true;
+    const id=String(row[0]||'').trim(),date=datesById[id];
+    if(!date)throw new Error('個人班出席索引找不到原始上課日期：'+id);
+    const key=JSON.stringify([String(row[1]),String(row[2]),String(row[3]),String(row[4])]);
+    if(!studentDates[key])studentDates[key]={area:String(row[1]),mentor:String(row[2]),level:String(row[4]),dates:{}};
+    studentDates[key].dates[date]=true;
   });
   const result={};
   const mins={'禮行':6,'義理':8,'仁德':10};
-  Object.values(studentSessions).forEach(obj=>{
-    if(Object.keys(obj.sessions).length<mins[obj.level])return;
+  Object.values(studentDates).forEach(obj=>{
+    if(Object.keys(obj.dates).length<mins[obj.level])return;
     const key=awardKey_('個人',obj.mentor,'',obj.area);
     if(!result[key])result[key]={area:obj.area,mentor:obj.mentor,'禮行達標班員':0,'義理達標班員':0,'仁德達標班員':0};
     result[key][obj.level+'達標班員']++;
   });
   return Object.values(result);
 }
+
 function awardDataFor_(rows,stamp,classes,cleanRecords){
   return {personal:rows.filter(r=>r[0]==='個人')
       .map(r=>[r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8]]),
