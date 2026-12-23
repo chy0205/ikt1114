@@ -657,9 +657,19 @@ el('reviewSend').addEventListener('click',async()=>{
     const data=await response.json();if(!data.ok)throw Error(data.error||'送出失敗');
     status.className='status success';
     if(snapshot.type==='personalClass'){
-      if(!Array.isArray(data.receipts)||data.receipts.length!==PERSONAL_CLASS_LIMITS[snapshot.values.classType])throw new Error('後端未完整回傳全部堂次的憑證，請聯絡管理員確認');
+      const total=PERSONAL_CLASS_LIMITS[snapshot.values.classType];
+      const added=Array.isArray(data.addedSessions)?data.addedSessions:[];
+      const existing=Array.isArray(data.existingSessions)?data.existingSessions:[];
+      if(!Array.isArray(data.receipts)||data.receipts.length!==added.length||
+         added.length+existing.length!==total||
+         data.receipts.some(x=>!added.includes(Number(x.session))||!x.id||!x.lookupPassword))
+        throw new Error('後端回傳堂次資料不完整；請管理員核對原始紀錄，避免重複回報');
       data.receipts.forEach(x=>showSuccessfulReceipts_(x.id,x.lookupPassword,'第'+x.session+'堂 '+x.eventDate));
-      status.textContent=snapshot.values.classType+'完整回報成功，達標班員 1 人（'+data.receipts.length+'堂日期與照片已記錄）。同一班員同班別只計 1 人；請保存下方憑證。';
+      if(!added.length){
+        status.textContent=snapshot.values.classType+'全部'+total+'堂已存在有效紀錄，這次沒有新增回報，也沒有重新上傳照片。請保留原先的查詢憑證。';
+      }else{
+        status.textContent=snapshot.values.classType+'已核對原有'+existing.length+'堂，這次補上'+added.length+'堂（第'+added.join('、')+'堂）。合計'+total+'堂，達標班員仍只計1人。請保存下方新補堂次的查詢憑證；原有憑證不變。';
+      }
       closeReportReview_();clearNextReportDetails_();return;
     }
     status.textContent='第 '+(successfulCount+1)+' 筆回報成功！回報編號：'+data.id+
