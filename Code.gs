@@ -1642,8 +1642,11 @@ function onOpen(e){
     .addItem('重設回報查詢密碼…','resetLookupPasswordSelected')
     .addSeparator()
     .addItem('審核修改／取消申請…','adminReviewPending')
-    .addItem('批次審核修改／取消申請…','adminOpenBatchReview')
-    .addItem('管理員批次更正／取消回報…','adminOpenBatchDirect')
+    .addItem('批次審核修改／取消申請…','adminNativeBatchReview')
+    .addItem('管理員批次更正／取消回報…','adminNativeBatchDirect')
+    .addItem('全選目前批次清單可處理列','adminNativeBatchSelectAll')
+    .addItem('取消全選目前批次清單','adminNativeBatchUnselectAll')
+    .addItem('執行目前批次清單…','adminNativeBatchRun')
     .addItem('同步原始回報狀態顏色…','adminSyncReportStatusColorsPrompt')
     .addItem('標記個人進階班重複日期…','adminSyncPersonalClassPriorityMarksPrompt')
     .addItem('產生個人進階班同日回報清冊…','adminBuildPersonalClassSameDayReviewPrompt')
@@ -3938,3 +3941,200 @@ function adminOpenBatchPanel_(mode){
 }
 
 function adminBatchPanelHtml_(){return "<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><base target=\"_blank\"><style>\n*{box-sizing:border-box}body{margin:0;padding:16px 20px;font:14px system-ui,\"Noto Sans TC\",sans-serif;color:#24332c;background:#f7f9f7}h2{font-size:19px;margin:0 0 8px}p{margin:6px 0 12px;line-height:1.55;color:#54665d}button,input,select,textarea{font:inherit}button{background:#22664c;color:white;border:1px solid #22664c;border-radius:7px;padding:9px 13px;cursor:pointer}button.secondary{background:white;color:#253e32;border-color:#ccd9d0}button.danger{background:#a14141;border-color:#a14141}button:disabled{opacity:.5;cursor:not-allowed}input,select,textarea{padding:8px;border:1px solid #c7d3ca;border-radius:6px;background:white;min-width:0;color:#24332c}input[type=checkbox]{width:17px;height:17px;accent-color:#22664c}textarea{width:100%;resize:vertical;min-height:52px}.top,.tools,.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.top input{flex:1;min-width:160px}.actions{justify-content:flex-end}.summary{font-weight:600;color:#22664c;flex:1}.list{max-height:408px;overflow:auto;margin:10px 0;border:1px solid #d8e1da;border-radius:9px;background:white}.item{padding:12px;border-bottom:1px solid #e4ebe6}.item:last-child{border-bottom:0}.head{display:flex;gap:8px;align-items:center}.head strong{flex:1;font-size:15px}.label{font-size:12px;border-radius:5px;background:#edf4ef;padding:4px 7px;color:#315942}.warning{color:#984134;font-size:13px}.muted{font-size:12px;color:#607368;word-break:break-all}.change{margin:6px 0 3px 26px;white-space:pre-wrap;overflow-wrap:anywhere}.details{margin:5px 0 0 26px}.details summary{cursor:pointer;color:#22664c}.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}.fields label{display:grid;gap:3px;font-size:12px}.fields input,.fields select{width:100%}.fieldText{font-size:13px;overflow-wrap:anywhere}.photos{padding:5px 0;display:flex;gap:10px;flex-wrap:wrap}a{color:#196d50}.results{max-height:150px;overflow:auto;background:white;border-radius:6px;padding:7px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font:13px system-ui;color:#34483c}.ok{color:#246b46}.err{color:#a14141}.notice{padding:15px;color:#607368}#common{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}#common input{flex:1;min-width:100px}.hidden{display:none!important}@media(max-width:680px){.fields{grid-template-columns:repeat(2,minmax(0,1fr))}}\n</style></head><body>\n<h2 id=\"heading\"></h2><p id=\"description\"></p>\n<div class=\"top\"><input id=\"query\" placeholder=\"姓名、單位、區域、日期或回報編號\"><select id=\"type\"><option value=\"\">所有回報類別</option></select><select id=\"actionFilter\"><option value=\"\">全部申請</option><option value=\"modify\">修改申請</option><option value=\"cancel\">取消申請</option></select><button id=\"search\" class=\"secondary\">搜尋</button><button id=\"refresh\" class=\"secondary\">重新整理</button></div>\n<div class=\"tools\" style=\"margin-top:10px\"><label><input type=\"checkbox\" id=\"all\"> 全選目前顯示</label><button id=\"clear\" class=\"secondary\">取消全選</button><span class=\"summary\" id=\"count\"></span><button id=\"setCancel\" class=\"danger hidden\">所選皆取消回報</button><button id=\"setModify\" class=\"secondary hidden\">所選皆更正</button></div>\n<div id=\"common\" class=\"hidden\"><select id=\"commonField\"><option value=\"\">選取共同更正欄位</option></select><input id=\"commonValue\" placeholder=\"輸入共同新值\"><button id=\"setCommon\" class=\"secondary\">套用至所選回報</button></div>\n<div class=\"list\" id=\"list\"><div class=\"notice\">載入中…</div></div>\n<label for=\"note\"><b>統一處理說明（至少4字）</b></label><textarea id=\"note\" maxlength=\"500\" placeholder=\"例如：已核對出席紀錄及照片，確認更正／取消。\"></textarea>\n<div class=\"actions\"><span class=\"summary\" id=\"status\" role=\"status\"></span><button id=\"reject\" class=\"danger\">批次拒絕</button><button id=\"apply\">批次核准</button></div>\n<div id=\"results\" class=\"results hidden\" aria-live=\"polite\"></div>\n<script>\n'use strict';\nconst MODE='__BATCH_MODE__', direct=MODE==='direct', $=id=>document.getElementById(id);\nlet items=[],selected=new Set(),edits=new Map(),types=[],busy=false,total=0;\nconst el=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e};\nfunction rpc(name,args){return new Promise((resolve,reject)=>{const runner=google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e.message||String(e))));runner[name](...args)})}\nfunction setBusy(value){busy=value;document.querySelectorAll('button,input,select,textarea').forEach(e=>{e.disabled=value||e.dataset.blocked==='1'});updateCount()}\nfunction fillTypes(data){types=data||[];const current=$('type').value;$('type').replaceChildren(new Option('所有回報類別',''));types.forEach(t=>$('type').add(new Option(t.label,t.key)));$('type').value=current}\nfunction nameOf(x){const f=x.fields||{};return [f.mentor,f.student,f.guide,f.host,f.reporterName,f.temple].filter(Boolean).join('／')||x.reportId||x.id}\nfunction visible(){const filter=$('type').value,action=$('actionFilter').value,words=$('query').value.trim().toLowerCase().split(/\\s+/).filter(Boolean);\n  return items.filter(x=>(direct||!filter||x.type===filter)&& (direct||!action||x.action===action)&& (direct||words.every(w=>[nameOf(x),x.id,x.reportId,x.label,x.reason,...Object.values(x.fields||{}),...(x.changes||[])].join(' ').toLowerCase().includes(w))))}\nfunction getEdit(x){if(!edits.has(x.id))edits.set(x.id,{action:'modify',patch:{}});return edits.get(x.id)}\nfunction updateCount(){const vis=visible().filter(x=>!x.blocked&&!x.done);$('count').textContent='已選 '+selected.size+' 筆｜顯示 '+visible().length+' 筆'+(direct&&total>items.length?'（共 '+total+' 筆，請縮小搜尋）':'');$('all').checked=vis.length>0&&vis.every(x=>selected.has(x.id));$('all').indeterminate=vis.some(x=>selected.has(x.id))&&!$('all').checked;$('apply').disabled=busy||!selected.size;$('reject').disabled=busy||!selected.size;\n if(direct){const chosen=items.filter(x=>selected.has(x.id));const fields=chosen.length?Object.keys(chosen[0].fields).filter(k=>chosen.every(x=>Object.prototype.hasOwnProperty.call(x.fields,k))):[];const old=$('commonField').value;$('commonField').replaceChildren(new Option('選取共同更正欄位',''));fields.forEach(k=>$('commonField').add(new Option(chosen[0].labels[k]||k,k)));if(fields.includes(old))$('commonField').value=old;}\n}\nfunction photoLinks(parent,urls){const box=el('div',undefined,'photos');(urls||[]).forEach((url,i)=>{if(/^https:\\/\\/drive\\.google\\.com\\//.test(url)){const a=el('a','照片 '+(i+1));a.href=url;a.target='_blank';a.rel='noopener noreferrer';box.append(a)}});if(box.children.length)parent.append(box)}\nfunction render(){const list=$('list');list.replaceChildren();const vis=visible();if(!vis.length)list.append(el('div',direct?'沒有符合條件的回報，請輸入關鍵字搜尋。':'沒有符合條件的待審核申請。','notice'));\n  vis.forEach(x=>{const card=el('div',undefined,'item'),head=el('div',undefined,'head'),ck=el('input');ck.type='checkbox';ck.checked=selected.has(x.id);ck.disabled=busy||!!x.blocked||!!x.done;if(x.blocked||x.done)ck.dataset.blocked='1';ck.onchange=()=>{if(ck.checked)selected.add(x.id);else selected.delete(x.id);updateCount()};head.append(ck,el('strong',nameOf(x)),el('span',x.label||x.type,'label'));\n    if(!direct)head.append(el('span',x.action==='cancel'?'取消':'修改','label'));\n    if(direct){const state=getEdit(x);const action=el('select');action.add(new Option('更正資料','modify'));action.add(new Option('取消回報','cancel'));action.value=state.action;action.disabled=busy||!!x.blocked||!!x.done;if(x.blocked||x.done)action.dataset.blocked='1';action.onchange=()=>{state.action=action.value;selected.add(x.id);render()};head.append(action)}\n    card.append(head);const f=x.fields||{};card.append(el('div',[f.country,f.unit,f.district,f.classType,f.eventDate,f.session?'第'+f.session+'堂':'',x.submitted||''].filter(Boolean).join(' ｜ '),'muted'));\n    if(x.blocked||x.done)card.append(el('div',x.done||x.blocked,x.done?'ok':'warning'));\n    if(!direct){card.append(el('div','申請理由：'+(x.reason||'未填')+'\\n'+(x.changes||[]).join('\\n'),'change'));photoLinks(card,x.photos)}\n    const detail=el('details',undefined,'details'),summary=el('summary',direct?'展開欄位／照片／回報編號':'查看申請時原始資料／回報編號');detail.append(summary);\n    const grid=el('div',undefined,'fields');Object.keys(f).forEach(k=>{const field=el('label',x.labels[k]||k);\n      if(direct&&getEdit(x).action==='modify'&&!x.blocked&&!x.done){const state=getEdit(x),input=el('input');input.value=Object.prototype.hasOwnProperty.call(state.patch,k)?state.patch[k]:f[k];input.oninput=()=>{if(input.value===f[k])delete state.patch[k];else state.patch[k]=input.value;selected.add(x.id);ck.checked=true;updateCount()};field.append(input);if(Object.prototype.hasOwnProperty.call(state.patch,k))field.append(el('span','原值：'+f[k],'muted'))}\n      else field.append(el('span',f[k],'fieldText'));grid.append(field)});\n    detail.append(grid,el('div','回報編號：'+(x.reportId||x.id),'muted'));if(x.sheet)detail.append(el('div','原始分頁：'+x.sheet,'muted'));if(direct)photoLinks(detail,x.photos);card.append(detail);list.append(card)\n  });updateCount()}\nfunction resetData(){selected.clear();edits.clear();items=[];total=0}\nasync function loadReview(){setBusy(true);try{const data=await rpc('adminBatchReviewList',[]);resetData();items=data.items;total=items.length;fillTypes(data.types);$('status').textContent='已載入 '+items.length+' 筆待審核申請';render()}catch(e){$('status').textContent='載入失敗：'+e.message;$('list').replaceChildren(el('div',e.message,'notice'))}finally{setBusy(false)}}\nasync function searchDirect(){if(!$('query').value.trim()){ $('status').textContent='請先輸入姓名、單位、區域或回報編號';return}\n if(selected.size&&!confirm('重新搜尋會清除本次尚未儲存的勾選及編輯，確定繼續？'))return;\n setBusy(true);try{const data=await rpc('adminBatchSearchReports',[$('query').value,$('type').value]);resetData();items=data.items;total=data.total;fillTypes(data.types);$('status').textContent='找到 '+total+' 筆'+(total>items.length?'，目前只顯示前150筆，請縮小範圍':'');render()}catch(e){$('status').textContent='查詢失敗：'+e.message}finally{setBusy(false)}}\n$('all').onchange=()=>{visible().filter(x=>!x.blocked&&!x.done).forEach(x=>$('all').checked?selected.add(x.id):selected.delete(x.id));render()};\n$('clear').onclick=()=>{selected.clear();render()};\n$('setCancel').onclick=()=>{if(selected.size&&confirm('將所選 '+selected.size+' 筆設定為取消回報？尚未寫入資料。')){items.filter(x=>selected.has(x.id)).forEach(x=>getEdit(x).action='cancel');render()}};\n$('setModify').onclick=()=>{items.filter(x=>selected.has(x.id)).forEach(x=>getEdit(x).action='modify');render()};\n$('setCommon').onclick=()=>{const k=$('commonField').value,v=$('commonValue').value;if(!k||!v.trim()||!selected.size){$('status').textContent='請選取回報、共同欄位及新值';return}if(!confirm('將所選回報的「'+$('commonField').selectedOptions[0].textContent+'」改為「'+v+'」？尚未儲存。'))return;const chosen=items.filter(x=>selected.has(x.id));if(chosen.some(x=>!Object.prototype.hasOwnProperty.call(x.fields,k)))return;chosen.forEach(x=>{const e=getEdit(x);e.action='modify';if(v===x.fields[k])delete e.patch[k];else e.patch[k]=v});$('status').textContent='共同更正已套用，尚未儲存';render()};\nfunction appendResult(result){const box=$('results');box.classList.remove('hidden');const item=items.find(x=>x.id===result.id);box.append(el('div',(item?nameOf(item)+' ｜ ':'')+result.id+'：'+result.message,result.ok?'ok':'err'));if(item){selected.delete(item.id);if(result.ok)item.done=result.message;else item.blocked=(result.needsCheck?'需人工核對：':'未完成：')+result.message}}\nasync function apply(decision){if(busy)return;const note=$('note').value.trim();if(note.length<4||note.length>500){$('status').textContent='請填寫4至500字的處理說明';return}const chosen=items.filter(x=>selected.has(x.id)&&!x.blocked&&!x.done);if(!chosen.length)return;\n const data=chosen.map(x=>{const e=direct?getEdit(x):null;return {id:x.id,fingerprint:x.fingerprint,action:direct?e.action:decision,patch:direct&&e.action==='modify'?e.patch:{}}});\n if(direct){const missing=data.filter(x=>x.action==='modify'&&!Object.keys(x.patch).length);if(missing.length){$('status').textContent='有 '+missing.length+' 筆選擇更正但未修改任何欄位，請先更正或取消勾選';return}}\n const hidden=chosen.filter(x=>!visible().includes(x)).length,cancel=direct?data.filter(x=>x.action==='cancel').length:chosen.filter(x=>x.action==='cancel').length;\n const actionText=direct?'更正 '+(chosen.length-cancel)+' 筆、取消 '+cancel+' 筆':(decision==='approve'?'核准':'拒絕')+' '+chosen.length+' 筆（含取消申請 '+cancel+' 筆）';\n if(!confirm('最後確認：'+actionText+'。'+(hidden?'\\n其中 '+hidden+' 筆因搜尋篩選未顯示。':'')+'\\n每筆獨立驗證及保留紀錄；失敗不會強制覆蓋。確定執行？'))return;\n $('results').replaceChildren();setBusy(true);let success=0,failed=0,completed=0;try{\n  for(let i=0;i<data.length;i+=5){$('status').textContent='處理中 '+completed+'／'+data.length+'，請勿關閉視窗';const result=await rpc('adminBatchApply',[MODE,data.slice(i,i+5),note]);result.forEach(r=>{appendResult(r);if(r.ok)success++;else failed++;completed++})}\n  $('status').textContent='完成：成功 '+success+' 筆、未完成 '+failed+' 筆。';\n }catch(e){$('status').textContent='批次中斷，已確認成功 '+success+' 筆、未完成 '+failed+' 筆。其餘結果不明，請先重新查詢／核對操作紀錄，勿直接重送。';$('results').classList.remove('hidden');$('results').append(el('div',e.message,'err'));data.slice(completed).forEach(r=>{const x=items.find(a=>a.id===r.id);if(x)x.blocked='執行結果未確認，請重新查詢';selected.delete(r.id)})}\n finally{setBusy(false);render()}\n}\n$('apply').onclick=()=>apply('approve');$('reject').onclick=()=>apply('reject');\n$('search').onclick=()=>direct?searchDirect():render();$('refresh').onclick=()=>direct?searchDirect():(selected.size&&!confirm('重新整理會清除選取，確定繼續？')?null:loadReview());$('query').oninput=()=>{if(!direct)render()};$('query').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();direct?searchDirect():render()}};$('type').onchange=()=>{if(!direct)render()};$('actionFilter').onchange=render;\n$('heading').textContent=direct?'管理員批次更正／取消回報':'批次審核修改／取消申請';$('description').textContent=direct?'搜尋歷史回報，展開每筆資料修改欄位，或勾選批次取消。原始回報不會被刪除。':'勾選需要審核的申請，檢查原因、修改內容及照片，再統一核准或拒絕。';\nif(direct){$('reject').classList.add('hidden');$('actionFilter').classList.add('hidden');['setCancel','setModify','common'].forEach(id=>$(id).classList.remove('hidden'));$('apply').textContent='確認批次更正／取消';$('list').replaceChildren(el('div','請先輸入姓名、單位、區域、日期或回報編號搜尋。','notice'));rpc('adminBatchTypes',[]).then(fillTypes).catch(e=>$('status').textContent=e.message);updateCount()}else loadReview();\n</script></body></html>";}
+
+
+/** 原生試算表批次操作：不使用 HTML Service 或 google.script.run。 */
+const ADMIN_NATIVE_REVIEW_TAB_='管理員批次審核清單';
+const ADMIN_NATIVE_DIRECT_TAB_='管理員批次更正清單';
+const ADMIN_NATIVE_FIELDS_=Array.from(new Set(Object.keys(TYPES).flatMap(t=>TYPES[t].fields)));
+const ADMIN_NATIVE_REVIEW_HEADERS_=['選取','審核決定','處理結果','回報類別','申請類型','姓名／堂號','申請原因','申請內容','申請時原始資料','新照片','申請時間','回報編號','申請編號','資料核對碼'];
+const ADMIN_NATIVE_DIRECT_HEADERS_=['選取','處理方式','處理結果','回報類別','目前狀態','原始工作表','回報編號','照片連結'].concat(ADMIN_NATIVE_FIELDS_.map(k=>FIELD_HEADERS[k]||k),['資料核對碼']);
+function adminNativeBatchActive_(){
+  const ss=SpreadsheetApp.getActiveSpreadsheet();
+  if(!ss||ss.getId()!==CONFIG.SPREADSHEET_ID)throw new Error('請從指定試算表的「管理員工具」選單操作');
+  return ss;
+}
+function adminNativeBatchName_(mode){return mode==='review'?ADMIN_NATIVE_REVIEW_TAB_:ADMIN_NATIVE_DIRECT_TAB_;}
+function adminNativeBatchHeaders_(mode){return mode==='review'?ADMIN_NATIVE_REVIEW_HEADERS_:ADMIN_NATIVE_DIRECT_HEADERS_;}
+function adminNativeBatchNameOf_(fields){
+  return [fields.mentor,fields.student,fields.guide,fields.host,fields.reporterName,fields.temple].filter(Boolean).join('／');
+}
+function adminNativeBatchStage_(mode,rows){
+  requireAdmin_();const ss=adminNativeBatchActive_(),ui=SpreadsheetApp.getUi();
+  const name=adminNativeBatchName_(mode),headers=adminNativeBatchHeaders_(mode);
+  let sh=ss.getSheetByName(name);
+  if(sh){
+    if(sh.getMaxColumns()<headers.length)throw new Error('批次工作表欄位不足，請先核對');
+    const got=sh.getRange(1,1,1,headers.length).getDisplayValues()[0];
+    if(got.some(Boolean)&&headers.some((h,i)=>got[i]!==h))
+      throw new Error('「'+name+'」欄位曾被變更，為避免覆寫，請先備份並重新命名該工作表');
+    if(sh.getLastRow()>1&&ui.alert('重新產生批次清單',
+      '將更新「'+name+'」，尚未送出的勾選或更正內容會清除；原始回報不會改變。確定繼續？',ui.ButtonSet.YES_NO)!==ui.Button.YES)return null;
+  }else sh=ss.insertSheet(name);
+  if(sh.getMaxColumns()<headers.length)sh.insertColumnsAfter(sh.getMaxColumns(),headers.length-sh.getMaxColumns());
+  if(sh.getMaxRows()<rows.length+1)sh.insertRowsAfter(sh.getMaxRows(),rows.length+1-sh.getMaxRows());
+  if(sh.getFilter())sh.getFilter().remove();
+  sh.clear();
+  sh.getRange(1,1,1,headers.length).setValues([headers]).setFontWeight('bold').setBackground('#dcece5').setWrap(true);
+  if(rows.length){
+    // 先設純文字，避免日期自動轉型；勾選欄保留布林值。
+    sh.getRange(2,2,rows.length,headers.length-1).setNumberFormat('@');
+    const safeRows=rows.map(r=>r.map((v,i)=>i===0?!!v:safeText_(v)));
+    sh.getRange(2,1,rows.length,headers.length).setValues(safeRows).setVerticalAlignment('top');
+    sh.getRange(2,1,rows.length,1).insertCheckboxes();
+    const options=mode==='review'?['核准','拒絕']:['更正','取消'];
+    sh.getRange(2,2,rows.length,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(options,true).setAllowInvalid(false).build());
+    sh.getRange(2,1,rows.length,2).setBackground('#e9f4ec');
+    if(mode==='direct'){
+      sh.getRange(2,9,rows.length,ADMIN_NATIVE_FIELDS_.length).setBackground('#f0f8f2');
+    }else sh.getRange(2,7,rows.length,4).setWrap(true);
+    sh.getRange(1,1,rows.length+1,headers.length).createFilter();
+  }
+  sh.setFrozenRows(1);sh.setFrozenColumns(3);
+  sh.setColumnWidth(1,60);sh.setColumnWidth(2,100);sh.setColumnWidth(3,280);sh.setColumnWidth(4,135);
+  if(mode==='review'){
+    [110,170,240,350,340,210,150,260,260].forEach((w,i)=>sh.setColumnWidth(5+i,w));
+  }else{
+    [130,180,260,210].forEach((w,i)=>sh.setColumnWidth(5+i,w));
+    ADMIN_NATIVE_FIELDS_.forEach((k,i)=>sh.setColumnWidth(9+i,['eventDate','lunarMonth','lunarDay'].includes(k)?165:145));
+  }
+  sh.hideColumns(headers.length);ss.setActiveSheet(sh);SpreadsheetApp.flush();
+  return sh;
+}
+function adminNativeBatchReview(){
+  requireAdmin_();requireSecuritySetup_();adminNativeBatchActive_();
+  const ui=SpreadsheetApp.getUi(),data=adminBatchReviewList();
+  const rows=data.items.map(x=>[false,'核准',x.blocked?'不可處理：'+x.blocked:'',
+    x.label,x.action==='cancel'?'取消':'修改',adminNativeBatchNameOf_(x.fields||{}),x.reason,
+    (x.changes||[]).join('\n'),Object.keys(x.fields||{}).map(k=>((x.labels||{})[k]||k)+'：'+x.fields[k]).join('\n'),
+    (x.photos||[]).join('\n'),x.submitted,x.reportId,x.id,x.fingerprint]);
+  if(!adminNativeBatchStage_('review',rows))return;
+  ui.alert('批次審核清單已產生','共 '+rows.length+' 筆待審核。勾選 A 欄、B 欄選核准或拒絕，再從「管理員工具」選「執行目前批次清單…」。',ui.ButtonSet.OK);
+}
+function adminNativeBatchDirect(){
+  requireAdmin_();requireSecuritySetup_();adminNativeBatchActive_();
+  const ui=SpreadsheetApp.getUi();
+  const prompt=ui.prompt('查詢要批次更正的回報','輸入姓名、單位、區域、日期或回報編號（可用空格組合關鍵字，例如：王小明 禮行 2026-12-04）。',ui.ButtonSet.OK_CANCEL);
+  if(prompt.getSelectedButton()!==ui.Button.OK)return;
+  const q=prompt.getResponseText().trim();
+  if(!q)return;
+  const types=Object.keys(TYPES),p=ui.prompt('選擇回報類別','0＝全部；\n'+types.map((t,i)=>(i+1)+'＝'+TYPES[t].sheet).join('\n')+'\n請輸入 0～'+types.length,ui.ButtonSet.OK_CANCEL);
+  if(p.getSelectedButton()!==ui.Button.OK)return;
+  const raw=p.getResponseText().trim();
+  if(!/^\d+$/.test(raw)||Number(raw)>types.length)throw new Error('回報類別選擇不正確');
+  const data=adminBatchSearchReports(q,Number(raw)===0?'':types[Number(raw)-1]);
+  const rows=data.items.map(x=>[false,'更正',x.blocked?'不可處理：'+x.blocked:'',
+    x.label,x.status,x.sheet,x.id,(x.photos||[]).join('\n'),...ADMIN_NATIVE_FIELDS_.map(k=>x.fields[k]??''),x.fingerprint]);
+  if(!adminNativeBatchStage_('direct',rows))return;
+  ui.alert('批次更正清單已產生','共找到 '+data.total+' 筆，本次列出 '+rows.length+' 筆。'+(data.total>rows.length?'\n僅列前150筆，請縮小搜尋範圍。':'')+
+    '\n勾選 A 欄，B 欄選更正或取消；更正時直接填寫綠色欄位。可複製貼上或向下填滿相同新值。最後執行「執行目前批次清單…」。',ui.ButtonSet.OK);
+}
+function adminNativeBatchContext_(){
+  requireAdmin_();const ss=adminNativeBatchActive_(),sh=ss.getActiveSheet();
+  const mode=sh.getName()===ADMIN_NATIVE_REVIEW_TAB_?'review':sh.getName()===ADMIN_NATIVE_DIRECT_TAB_?'direct':'';
+  if(!mode)throw new Error('請先切換到「'+ADMIN_NATIVE_REVIEW_TAB_+'」或「'+ADMIN_NATIVE_DIRECT_TAB_+'」');
+  const headers=adminNativeBatchHeaders_(mode);
+  const got=sh.getRange(1,1,1,headers.length).getDisplayValues()[0];
+  if(headers.some((h,i)=>got[i]!==h))
+    throw new Error('批次清單表頭不正確，請重新產生清單');
+  return {sh,mode,headers};
+}
+function adminNativeBatchEligible_(status){
+  // 只有尚未執行，或已明確拒絕寫入的列可再次勾選。
+  const s=String(status||'');
+  return !s||s.startsWith('未執行：');
+}
+function adminNativeBatchSelectAll(){
+  const {sh}=adminNativeBatchContext_(),n=sh.getLastRow()-1;
+  if(n<1)return;
+  const rows=sh.getRange(2,1,n,3).getValues();
+  sh.getRange(2,1,n,1).setValues(rows.map((r,i)=>[adminNativeBatchEligible_(r[2])&&!sh.isRowHiddenByFilter(i+2)&&!sh.isRowHiddenByUser(i+2)]));
+}
+function adminNativeBatchUnselectAll(){
+  const {sh}=adminNativeBatchContext_(),n=sh.getLastRow()-1;
+  if(n>0)sh.getRange(2,1,n,1).setValue(false);
+}
+function adminNativeBatchCollect_(ctx){
+  const {sh,mode,headers}=ctx,n=sh.getLastRow()-1;
+  if(n<=0)return [];
+  const range=sh.getRange(2,1,n,headers.length),rows=range.getValues(),formulas=range.getFormulas();
+  const entries=[];
+  rows.forEach((r,i)=>{
+    if(r[0]!==true)return;
+    const row=i+2;
+    if(!adminNativeBatchEligible_(r[2]))throw new Error('第 '+row+' 列不可再次處理，請先重新產生清單或核對紀錄');
+    if(formulas[i].some(Boolean))throw new Error('第 '+row+' 列含公式，請貼上純文字或數值後再執行');
+    const fingerprint=String(r[headers.length-1]||'');
+    if(!fingerprint)throw new Error('第 '+row+' 列缺少資料核對碼，請重新產生清單');
+    const id=adminBatchUuid_(mode==='review'?r[12]:r[6]);
+    const decision=String(r[1]||'');
+    let action,patch={};
+    if(mode==='review'){
+      if(!['核准','拒絕'].includes(decision))throw new Error('第 '+row+' 列請選擇核准或拒絕');
+      action=decision==='核准'?'approve':'reject';
+    }else{
+      if(!['更正','取消'].includes(decision))throw new Error('第 '+row+' 列請選擇更正或取消');
+      action=decision==='更正'?'modify':'cancel';
+      if(action==='modify'){
+        const fp=JSON.parse(fingerprint),type=fp[0],old=fp[2];
+        if(!TYPES[type]||!Array.isArray(old)||old.length!==TYPES[type].fields.length)throw new Error('第 '+row+' 列資料核對碼異常');
+        TYPES[type].fields.forEach((k,j)=>{
+          const v=r[8+ADMIN_NATIVE_FIELDS_.indexOf(k)],text=v instanceof Date?Utilities.formatDate(v,'Asia/Taipei','yyyy-MM-dd'):String(v??'');
+          if(text!==String(old[j]))patch[k]=text;
+        });
+        if(!Object.keys(patch).length)throw new Error('第 '+row+' 列選了更正但未修改欄位；請修改資料、改為取消或取消勾選');
+      }
+    }
+    entries.push({row,id,action,patch,fingerprint});
+  });
+  if(new Set(entries.map(e=>e.id)).size!==entries.length)throw new Error('同一回報／申請不可重複選取');
+  return entries;
+}
+function adminNativeBatchRun(){
+  const ctx=adminNativeBatchContext_(),ui=SpreadsheetApp.getUi();requireSecuritySetup_();
+  const selected=adminNativeBatchCollect_(ctx);
+  if(!selected.length){ui.alert('請先勾選 A 欄要處理的回報');return;}
+  const reason=ui.prompt('統一處理說明','請輸入4至500字的審核／更正／取消依據。',ui.ButtonSet.OK_CANCEL);
+  if(reason.getSelectedButton()!==ui.Button.OK)return;
+  const note=adminBatchNote_(reason.getResponseText());
+  const counts=selected.reduce((a,x)=>(a[x.action]=(a[x.action]||0)+1,a),{});
+  const hidden=selected.filter(e=>ctx.sh.isRowHiddenByFilter(e.row)||ctx.sh.isRowHiddenByUser(e.row)).length;
+  const summary=Object.entries(counts).map(([k,n])=>({approve:'核准',reject:'拒絕',modify:'更正',cancel:'取消'}[k]+n+'筆')).join('、');
+  if(ui.alert('最後確認批次處理','共 '+selected.length+' 筆：'+summary+'。'+(hidden?'\n其中 '+hidden+' 筆目前被篩選或隱藏，仍會處理。':'')+'\n取消只標記狀態、不刪除資料。每筆獨立保留異動及審核紀錄。確定執行？',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  // UI 對話期間可能有人修改清單，開始寫入前重新比對，避免處理舊選取。
+  if(JSON.stringify(adminNativeBatchCollect_(ctx))!==JSON.stringify(selected))throw new Error('批次清單已變更，請重新確認後執行');
+  let ok=0,failed=0,processed=0;const start=Date.now();let interrupted='';
+  for(let i=0;i<selected.length;i+=5){
+    if(Date.now()-start>210000){interrupted='為避免 Apps Script 執行逾時，已暫停；剩餘未處理仍保留勾選。';break;}
+    const chunk=selected.slice(i,i+5);
+    try{
+      // 每批次內由原有審核機制逐筆持鎖，避免修改與送件競爭。
+      const result=adminBatchApply(ctx.mode,chunk,note);
+      result.forEach((r,j)=>{
+        const e=chunk[j];
+        if(r.ok)ok++;else failed++;
+        processed++;
+        // 僅當對應資料列仍是原本同一筆時，才寫回清單結果。
+        const current=ctx.sh.getRange(e.row,1,1,ctx.headers.length).getValues()[0];
+        const currentId=String(current[ctx.mode==='review'?12:6]||'');
+        if(currentId!==e.id||String(current[ctx.headers.length-1]||'')!==e.fingerprint)return;
+        const msg=r.ok?r.message:(r.needsCheck?'需人工核對：':'未執行：')+r.message;
+        ctx.sh.getRange(e.row,3).setValue(safeText_(msg)).setBackground(r.ok?'#d9ead3':'#f4cccc');
+        ctx.sh.getRange(e.row,1).setValue(false);
+      });
+      SpreadsheetApp.flush();
+    }catch(err){
+      interrupted='這一批結果未能完全確認，請先檢查「修改申請」及「操作紀錄」，不要直接重送：'+String(err.message||err);
+      // 若執行結果不明，保留其他未執行列，但阻擋本批次直接重送。
+      chunk.forEach(e=>{try{
+        const r=ctx.sh.getRange(e.row,1,1,ctx.headers.length).getValues()[0];
+        if(String(r[ctx.mode==='review'?12:6]||'')===e.id&&String(r[ctx.headers.length-1]||'')===e.fingerprint&&r[0]===true){
+          ctx.sh.getRange(e.row,3).setValue('需人工核對：批次結果未確認').setBackground('#f4cccc');
+          ctx.sh.getRange(e.row,1).setValue(false);
+        }
+      }catch(ignore){}});
+      break;
+    }
+  }
+  ui.alert('批次處理結果','已確認處理 '+processed+'／'+selected.length+' 筆；成功 '+ok+' 筆、未完成 '+failed+' 筆。\n請查看 C 欄個別結果。'+(interrupted?'\n'+interrupted:''),ui.ButtonSet.OK);
+}
