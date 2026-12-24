@@ -1413,7 +1413,10 @@ function reviewChangeRequest(requestId,decision,note){
   if(!['approve','reject'].includes(decision))throw new Error('只能核准或拒絕');
   if(!/^[a-f0-9-]{36}$/i.test(String(requestId)))throw new Error('申請編號格式錯誤');
   const lock=LockService.getScriptLock();lock.waitLock(30000);
-  try {
+  try{return reviewChangeRequestLocked_(requestId,decision,note,adminEmail);}
+  finally{lock.releaseLock();}
+}
+function reviewChangeRequestLocked_(requestId,decision,note,adminEmail){
     const cs=changeSheet_(),last=cs.getLastRow();
     if(last<2)throw new Error('找不到申請');
     const cell=cs.getRange(2,1,last-1,1).createTextFinder(requestId).matchEntireCell(true).findNext();
@@ -1468,8 +1471,8 @@ function reviewChangeRequest(requestId,decision,note){
         String(r[2]),report.values,after);
     markReportStatusSafely_(String(idx.values[1]),String(r[1]),status);
     return {ok:true,requestId,status:decision==='approve'?'已核准':'已拒絕'};
-  }finally{lock.releaseLock();}
 }
+
 /**
  * 舊版回報沒有查詢密碼。此函式只能由 Apps Script 編輯者手動簽發，
  * 必須先由管理員確認申請人就是原回報人，再以安全管道交付一次性查詢憑證。
@@ -1639,6 +1642,8 @@ function onOpen(e){
     .addItem('重設回報查詢密碼…','resetLookupPasswordSelected')
     .addSeparator()
     .addItem('審核修改／取消申請…','adminReviewPending')
+    .addItem('批次審核修改／取消申請…','adminOpenBatchReview')
+    .addItem('管理員批次更正／取消回報…','adminOpenBatchDirect')
     .addItem('同步原始回報狀態顏色…','adminSyncReportStatusColorsPrompt')
     .addItem('標記個人進階班重複日期…','adminSyncPersonalClassPriorityMarksPrompt')
     .addItem('產生個人進階班同日回報清冊…','adminBuildPersonalClassSameDayReviewPrompt')
@@ -3769,3 +3774,167 @@ function adminInstallAutoSettlementPrompt(){
     throw err;
   }
 }
+
+
+/** 管理員批次工具；僅供容器內的對話框呼叫，不加入公開 API。 */
+function adminBatchNote_(note){
+  const s=String(note||'').trim();
+  if(s.length<4||s.length>500)throw new Error('請填寫4至500字的處理說明');
+  return s;
+}
+function adminBatchUuid_(id){
+  const s=String(id||'').trim();
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s))
+    throw new Error('回報／申請編號格式不正確');
+  return s;
+}
+function adminBatchLabels_(type){
+  return Object.assign({},FIELD_HEADERS,TYPE_LABELS[type]||{});
+}
+function adminBatchFingerprint_(type,values,photos,version){
+  return JSON.stringify([type,version,TYPES[type].fields.map(k=>String(values[k]===undefined?'':values[k])),photos]);
+}
+function adminBatchRequestFingerprint_(r){
+  return JSON.stringify(r.slice(0,8).map(x=>String(x)));
+}
+function adminBatchIndexMap_(){
+  const sh=indexSheet_(),map={};
+  if(sh.getLastRow()>1)sh.getRange(2,1,sh.getLastRow()-1,6).getValues().forEach(r=>{
+    if(r[0]){
+      const id=String(r[0]);
+      if(map[id])throw new Error('回報索引內有重複編號，請先健檢');
+      map[id]={type:String(r[1]),state:String(r[4]),version:Number(r[5])};
+    }
+  });
+  return map;
+}
+function adminBatchReviewList(){
+  requireAdmin_();requireSecuritySetup_();
+  const idx=adminBatchIndexMap_(),sh=changeSheet_();
+  const rows=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,CHANGE_HEADERS.length).getValues():[];
+  const items=rows.filter(r=>String(r[8])==='待審核').map(r=>{
+    const base={id:String(r[0]),reportId:String(r[1]),action:String(r[2]),reason:String(r[6]||''),submitted:r[9] instanceof Date?Utilities.formatDate(r[9],'Asia/Taipei','yyyy/MM/dd HH:mm'):String(r[9]),fingerprint:adminBatchRequestFingerprint_(r)};
+    try{
+      const i=idx[base.reportId],type=i&&i.type;
+      if(!i||!TYPES[type])throw new Error('找不到有效的原始索引');
+      const fields=JSON.parse(String(r[4])),patch=JSON.parse(String(r[5])),photos=JSON.parse(String(r[7]||'[]'));
+      if(!fields||typeof fields!=='object'||Array.isArray(fields)||!patch||typeof patch!=='object'||Array.isArray(patch)||!Array.isArray(photos))throw new Error('申請內容格式錯誤');
+      if(!['modify','cancel'].includes(base.action)||Object.keys(patch).some(k=>!TYPES[type].fields.includes(k)))throw new Error('申請類型或欄位無效');
+      const labels=adminBatchLabels_(type);
+      const changes=base.action==='cancel'?['取消整筆回報，保留原始資料']:Object.keys(patch).map(k=>(labels[k]||k)+'：'+String(fields[k]??'')+' → '+String(patch[k]??''));
+      if(photos.length)changes.push('替換照片 '+photos.length+' 張');
+      return Object.assign(base,{type,label:TYPES[type].sheet,fields,labels,changes,photos,
+        blocked:i.state==='已取消'?'原回報已取消':Number(r[3])!==i.version?'原始版本已變更，請重新核對':''});
+    }catch(err){return Object.assign(base,{label:'資料異常',fields:{},labels:{},changes:[],photos:[],blocked:String(err.message||err)});}
+  });
+  return {items,types:Object.keys(TYPES).map(k=>({key:k,label:TYPES[k].sheet}))};
+}
+function adminBatchSearchReports(query,typeFilter){
+  requireAdmin_();requireSecuritySetup_();
+  const q=String(query||'').trim().toLowerCase(),filter=String(typeFilter||'');
+  if(!q||q.length>120)throw new Error('請輸入1至120字的姓名、單位、區域或回報編號');
+  if(filter&&!TYPES[filter])throw new Error('回報類別不正確');
+  const idx=adminBatchIndexMap_(),cs=changeSheet_(),pending=new Set();
+  if(cs.getLastRow()>1)cs.getRange(2,1,cs.getLastRow()-1,9).getValues().forEach(r=>{
+    if(String(r[8])==='待審核')pending.add(String(r[1]));
+  });
+  const items=[],seen=new Set();let total=0;
+  const types=filter?[filter]:Object.keys(TYPES),tokens=q.split(/\s+/);
+  types.forEach(type=>reportSheets_(type).forEach(sh=>{
+    if(sh.getLastRow()<2)return;
+    ensureSchema_(sh,type);
+    const rows=sh.getRange(2,1,sh.getLastRow()-1,headersFor_(type).length).getValues();
+    rows.forEach(r=>{
+      const id=String(r[0]||'').trim();if(!id)return;
+      const fields={};
+      TYPES[type].fields.forEach((k,i)=>{
+        const v=r[i+3];fields[k]=v instanceof Date?Utilities.formatDate(v,'Asia/Taipei','yyyy-MM-dd'):String(v===null||v===undefined?'':v);
+      });
+      const hay=[id,...Object.values(fields),TYPES[type].sheet].join(' ').toLowerCase();
+      if(!tokens.every(t=>hay.includes(t)))return;
+      if(seen.has(id))throw new Error('查詢結果有重複回報編號，請先健檢：'+id);
+      seen.add(id);total++;
+      if(items.length>=150)return;
+      const i=idx[id],version=i?i.version:0,photos=String(r[r.length-1]||'').split('\n').filter(Boolean);
+      const blocked=i&&i.type!==type?'索引類別與原始資料不一致':i&&i.state==='已取消'?'已取消':pending.has(id)?'已有待審核申請，請從批次審核處理':'';
+      items.push({id,type,label:TYPES[type].sheet,sheet:sh.getName(),fields,labels:adminBatchLabels_(type),photos,version,
+        status:i?i.state:'舊版未建索引',blocked,fingerprint:adminBatchFingerprint_(type,fields,photos,version)});
+    });
+  }));
+  return {items,total,types:Object.keys(TYPES).map(k=>({key:k,label:TYPES[k].sheet}))};
+}
+function adminBatchTypes(){
+  requireAdmin_();return Object.keys(TYPES).map(k=>({key:k,label:TYPES[k].sheet}));
+}
+function adminBatchApply(mode,entries,note){
+  const admin=requireAdmin_();requireSecuritySetup_();note=adminBatchNote_(note);
+  if(!['review','direct'].includes(mode)||!Array.isArray(entries)||!entries.length||entries.length>10)throw new Error('單次後端處理限1至10筆');
+  const ids=entries.map(e=>adminBatchUuid_(e&&e.id));
+  if(new Set(ids).size!==ids.length)throw new Error('同一筆不可重複選取');
+  const results=[];
+  entries.forEach((entry,i)=>{
+    const id=ids[i];let locked=false,requestId='',writeStarted=false;
+    const lock=LockService.getScriptLock();
+    try{
+      lock.waitLock(30000);locked=true;
+      if(mode==='review'){
+        if(!['approve','reject'].includes(entry.action))throw new Error('審核選項不正確');
+        const cs=changeSheet_(),last=cs.getLastRow();
+        const hit=last>1?cs.getRange(2,1,last-1,1).createTextFinder(id).matchEntireCell(true).findNext():null;
+        if(!hit)throw new Error('找不到申請');
+        const r=cs.getRange(hit.getRow(),1,1,CHANGE_HEADERS.length).getValues()[0];
+        if(String(r[8])!=='待審核')throw new Error('此申請已處理');
+        if(adminBatchRequestFingerprint_(r)!==entry.fingerprint)throw new Error('申請內容已變更，請重新整理');
+        requestId=id;
+        const detail=adminReviewDetails_(id);
+        if(detail.stale)throw new Error('原始資料／版本已變更，請重新核對');
+        const currentIndex=findIndex_(String(r[1]));
+        if(!currentIndex||String(currentIndex.values[4])==='已取消')throw new Error('原回報已取消或索引不存在');
+        writeStarted=true;
+        reviewChangeRequestLocked_(id,entry.action,note,admin);
+      }else{
+        const action=String(entry.action||'');
+        if(!['modify','cancel'].includes(action))throw new Error('更正選項不正確');
+        let idx=findIndex_(id);
+        if(idx&&String(idx.values[4])==='已取消')throw new Error('已取消的回報不可再修改或取消');
+        if(pendingChange_(id))throw new Error('已有待審核申請，請使用批次審核');
+        const source=regionalReportSource_(id,idx),type=source.type,report=source.report;
+        const version=idx?Number(idx.values[5]):0;
+        if(adminBatchFingerprint_(type,report.values,report.photos,version)!==entry.fingerprint)throw new Error('原始資料已更新，請重新查詢');
+        const patch=action==='modify'?entry.patch:{};
+        if(action==='modify'){
+          validateChange_(type,report.values,patch);
+          if(Object.keys(patch).every(k=>String(patch[k])===String(report.values[k])))throw new Error('沒有實際更正的欄位');
+        }
+        // 直接更正歷史回報時，沿用既有區域申請的安全補索引方式。
+        if(!idx){
+          writeStarted=true;
+          const secret=issueSecret_(),now=new Date();
+          auditSheet_().appendRow([now,'admin_batch_legacy_index',id,'',admin,'','','批次更正前補建舊回報索引；不更動原成績']);
+          indexSheet_().appendRow([id,type,secret.salt,secret.hash,'已回報',1,now,now]);
+          idx=findIndex_(id);
+          if(!idx)throw new Error('補建回報索引失敗，請先健檢');
+        }
+        requestId=Utilities.getUuid();
+        writeStarted=true;
+        changeSheet_().appendRow([requestId,id,action,Number(idx.values[5]),JSON.stringify(report.values),JSON.stringify(patch),
+          safeText_('[管理員直接批次處理] '+note),JSON.stringify([]),'待審核',new Date(),'','','']);
+        markReportStatusSafely_(type,id,'待審核',action==='cancel'?'取消':'修改');
+        reviewChangeRequestLocked_(requestId,'approve',note,admin);
+      }
+      results.push({id,requestId,ok:true,message:mode==='review'?(entry.action==='approve'?'已核准':'已拒絕'):(entry.action==='cancel'?'已取消':'已更正')});
+    }catch(err){
+      results.push({id,requestId,ok:false,needsCheck:writeStarted,message:String(err.message||err)+(writeStarted?'；請先檢查修改申請與操作紀錄，勿直接重送':'')});
+    }finally{if(locked)lock.releaseLock();}
+  });
+  return results;
+}
+function adminOpenBatchReview(){adminOpenBatchPanel_('review');}
+function adminOpenBatchDirect(){adminOpenBatchPanel_('direct');}
+function adminOpenBatchPanel_(mode){
+  requireAdmin_();
+  const html=HtmlService.createHtmlOutput(adminBatchPanelHtml_().replace('__BATCH_MODE__',mode)).setWidth(1120).setHeight(740);
+  SpreadsheetApp.getUi().showModalDialog(html,mode==='review'?'批次審核修改／取消申請':'管理員批次更正／取消回報');
+}
+
+function adminBatchPanelHtml_(){return "<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><base target=\"_blank\"><style>\n*{box-sizing:border-box}body{margin:0;padding:16px 20px;font:14px system-ui,\"Noto Sans TC\",sans-serif;color:#24332c;background:#f7f9f7}h2{font-size:19px;margin:0 0 8px}p{margin:6px 0 12px;line-height:1.55;color:#54665d}button,input,select,textarea{font:inherit}button{background:#22664c;color:white;border:1px solid #22664c;border-radius:7px;padding:9px 13px;cursor:pointer}button.secondary{background:white;color:#253e32;border-color:#ccd9d0}button.danger{background:#a14141;border-color:#a14141}button:disabled{opacity:.5;cursor:not-allowed}input,select,textarea{padding:8px;border:1px solid #c7d3ca;border-radius:6px;background:white;min-width:0;color:#24332c}input[type=checkbox]{width:17px;height:17px;accent-color:#22664c}textarea{width:100%;resize:vertical;min-height:52px}.top,.tools,.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.top input{flex:1;min-width:160px}.actions{justify-content:flex-end}.summary{font-weight:600;color:#22664c;flex:1}.list{max-height:408px;overflow:auto;margin:10px 0;border:1px solid #d8e1da;border-radius:9px;background:white}.item{padding:12px;border-bottom:1px solid #e4ebe6}.item:last-child{border-bottom:0}.head{display:flex;gap:8px;align-items:center}.head strong{flex:1;font-size:15px}.label{font-size:12px;border-radius:5px;background:#edf4ef;padding:4px 7px;color:#315942}.warning{color:#984134;font-size:13px}.muted{font-size:12px;color:#607368;word-break:break-all}.change{margin:6px 0 3px 26px;white-space:pre-wrap;overflow-wrap:anywhere}.details{margin:5px 0 0 26px}.details summary{cursor:pointer;color:#22664c}.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}.fields label{display:grid;gap:3px;font-size:12px}.fields input,.fields select{width:100%}.fieldText{font-size:13px;overflow-wrap:anywhere}.photos{padding:5px 0;display:flex;gap:10px;flex-wrap:wrap}a{color:#196d50}.results{max-height:150px;overflow:auto;background:white;border-radius:6px;padding:7px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font:13px system-ui;color:#34483c}.ok{color:#246b46}.err{color:#a14141}.notice{padding:15px;color:#607368}#common{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}#common input{flex:1;min-width:100px}.hidden{display:none!important}@media(max-width:680px){.fields{grid-template-columns:repeat(2,minmax(0,1fr))}}\n</style></head><body>\n<h2 id=\"heading\"></h2><p id=\"description\"></p>\n<div class=\"top\"><input id=\"query\" placeholder=\"姓名、單位、區域、日期或回報編號\"><select id=\"type\"><option value=\"\">所有回報類別</option></select><select id=\"actionFilter\"><option value=\"\">全部申請</option><option value=\"modify\">修改申請</option><option value=\"cancel\">取消申請</option></select><button id=\"search\" class=\"secondary\">搜尋</button><button id=\"refresh\" class=\"secondary\">重新整理</button></div>\n<div class=\"tools\" style=\"margin-top:10px\"><label><input type=\"checkbox\" id=\"all\"> 全選目前顯示</label><button id=\"clear\" class=\"secondary\">取消全選</button><span class=\"summary\" id=\"count\"></span><button id=\"setCancel\" class=\"danger hidden\">所選皆取消回報</button><button id=\"setModify\" class=\"secondary hidden\">所選皆更正</button></div>\n<div id=\"common\" class=\"hidden\"><select id=\"commonField\"><option value=\"\">選取共同更正欄位</option></select><input id=\"commonValue\" placeholder=\"輸入共同新值\"><button id=\"setCommon\" class=\"secondary\">套用至所選回報</button></div>\n<div class=\"list\" id=\"list\"><div class=\"notice\">載入中…</div></div>\n<label for=\"note\"><b>統一處理說明（至少4字）</b></label><textarea id=\"note\" maxlength=\"500\" placeholder=\"例如：已核對出席紀錄及照片，確認更正／取消。\"></textarea>\n<div class=\"actions\"><span class=\"summary\" id=\"status\" role=\"status\"></span><button id=\"reject\" class=\"danger\">批次拒絕</button><button id=\"apply\">批次核准</button></div>\n<div id=\"results\" class=\"results hidden\" aria-live=\"polite\"></div>\n<script>\n'use strict';\nconst MODE='__BATCH_MODE__', direct=MODE==='direct', $=id=>document.getElementById(id);\nlet items=[],selected=new Set(),edits=new Map(),types=[],busy=false,total=0;\nconst el=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e};\nfunction rpc(name,args){return new Promise((resolve,reject)=>{const runner=google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e.message||String(e))));runner[name](...args)})}\nfunction setBusy(value){busy=value;document.querySelectorAll('button,input,select,textarea').forEach(e=>{e.disabled=value||e.dataset.blocked==='1'});updateCount()}\nfunction fillTypes(data){types=data||[];const current=$('type').value;$('type').replaceChildren(new Option('所有回報類別',''));types.forEach(t=>$('type').add(new Option(t.label,t.key)));$('type').value=current}\nfunction nameOf(x){const f=x.fields||{};return [f.mentor,f.student,f.guide,f.host,f.reporterName,f.temple].filter(Boolean).join('／')||x.reportId||x.id}\nfunction visible(){const filter=$('type').value,action=$('actionFilter').value,words=$('query').value.trim().toLowerCase().split(/\\s+/).filter(Boolean);\n  return items.filter(x=>(direct||!filter||x.type===filter)&& (direct||!action||x.action===action)&& (direct||words.every(w=>[nameOf(x),x.id,x.reportId,x.label,x.reason,...Object.values(x.fields||{}),...(x.changes||[])].join(' ').toLowerCase().includes(w))))}\nfunction getEdit(x){if(!edits.has(x.id))edits.set(x.id,{action:'modify',patch:{}});return edits.get(x.id)}\nfunction updateCount(){const vis=visible().filter(x=>!x.blocked&&!x.done);$('count').textContent='已選 '+selected.size+' 筆｜顯示 '+visible().length+' 筆'+(direct&&total>items.length?'（共 '+total+' 筆，請縮小搜尋）':'');$('all').checked=vis.length>0&&vis.every(x=>selected.has(x.id));$('all').indeterminate=vis.some(x=>selected.has(x.id))&&!$('all').checked;$('apply').disabled=busy||!selected.size;$('reject').disabled=busy||!selected.size;\n if(direct){const chosen=items.filter(x=>selected.has(x.id));const fields=chosen.length?Object.keys(chosen[0].fields).filter(k=>chosen.every(x=>Object.prototype.hasOwnProperty.call(x.fields,k))):[];const old=$('commonField').value;$('commonField').replaceChildren(new Option('選取共同更正欄位',''));fields.forEach(k=>$('commonField').add(new Option(chosen[0].labels[k]||k,k)));if(fields.includes(old))$('commonField').value=old;}\n}\nfunction photoLinks(parent,urls){const box=el('div',undefined,'photos');(urls||[]).forEach((url,i)=>{if(/^https:\\/\\/drive\\.google\\.com\\//.test(url)){const a=el('a','照片 '+(i+1));a.href=url;a.target='_blank';a.rel='noopener noreferrer';box.append(a)}});if(box.children.length)parent.append(box)}\nfunction render(){const list=$('list');list.replaceChildren();const vis=visible();if(!vis.length)list.append(el('div',direct?'沒有符合條件的回報，請輸入關鍵字搜尋。':'沒有符合條件的待審核申請。','notice'));\n  vis.forEach(x=>{const card=el('div',undefined,'item'),head=el('div',undefined,'head'),ck=el('input');ck.type='checkbox';ck.checked=selected.has(x.id);ck.disabled=busy||!!x.blocked||!!x.done;if(x.blocked||x.done)ck.dataset.blocked='1';ck.onchange=()=>{if(ck.checked)selected.add(x.id);else selected.delete(x.id);updateCount()};head.append(ck,el('strong',nameOf(x)),el('span',x.label||x.type,'label'));\n    if(!direct)head.append(el('span',x.action==='cancel'?'取消':'修改','label'));\n    if(direct){const state=getEdit(x);const action=el('select');action.add(new Option('更正資料','modify'));action.add(new Option('取消回報','cancel'));action.value=state.action;action.disabled=busy||!!x.blocked||!!x.done;if(x.blocked||x.done)action.dataset.blocked='1';action.onchange=()=>{state.action=action.value;selected.add(x.id);render()};head.append(action)}\n    card.append(head);const f=x.fields||{};card.append(el('div',[f.country,f.unit,f.district,f.classType,f.eventDate,f.session?'第'+f.session+'堂':'',x.submitted||''].filter(Boolean).join(' ｜ '),'muted'));\n    if(x.blocked||x.done)card.append(el('div',x.done||x.blocked,x.done?'ok':'warning'));\n    if(!direct){card.append(el('div','申請理由：'+(x.reason||'未填')+'\\n'+(x.changes||[]).join('\\n'),'change'));photoLinks(card,x.photos)}\n    const detail=el('details',undefined,'details'),summary=el('summary',direct?'展開欄位／照片／回報編號':'查看申請時原始資料／回報編號');detail.append(summary);\n    const grid=el('div',undefined,'fields');Object.keys(f).forEach(k=>{const field=el('label',x.labels[k]||k);\n      if(direct&&getEdit(x).action==='modify'&&!x.blocked&&!x.done){const state=getEdit(x),input=el('input');input.value=Object.prototype.hasOwnProperty.call(state.patch,k)?state.patch[k]:f[k];input.oninput=()=>{if(input.value===f[k])delete state.patch[k];else state.patch[k]=input.value;selected.add(x.id);ck.checked=true;updateCount()};field.append(input);if(Object.prototype.hasOwnProperty.call(state.patch,k))field.append(el('span','原值：'+f[k],'muted'))}\n      else field.append(el('span',f[k],'fieldText'));grid.append(field)});\n    detail.append(grid,el('div','回報編號：'+(x.reportId||x.id),'muted'));if(x.sheet)detail.append(el('div','原始分頁：'+x.sheet,'muted'));if(direct)photoLinks(detail,x.photos);card.append(detail);list.append(card)\n  });updateCount()}\nfunction resetData(){selected.clear();edits.clear();items=[];total=0}\nasync function loadReview(){setBusy(true);try{const data=await rpc('adminBatchReviewList',[]);resetData();items=data.items;total=items.length;fillTypes(data.types);$('status').textContent='已載入 '+items.length+' 筆待審核申請';render()}catch(e){$('status').textContent='載入失敗：'+e.message;$('list').replaceChildren(el('div',e.message,'notice'))}finally{setBusy(false)}}\nasync function searchDirect(){if(!$('query').value.trim()){ $('status').textContent='請先輸入姓名、單位、區域或回報編號';return}\n if(selected.size&&!confirm('重新搜尋會清除本次尚未儲存的勾選及編輯，確定繼續？'))return;\n setBusy(true);try{const data=await rpc('adminBatchSearchReports',[$('query').value,$('type').value]);resetData();items=data.items;total=data.total;fillTypes(data.types);$('status').textContent='找到 '+total+' 筆'+(total>items.length?'，目前只顯示前150筆，請縮小範圍':'');render()}catch(e){$('status').textContent='查詢失敗：'+e.message}finally{setBusy(false)}}\n$('all').onchange=()=>{visible().filter(x=>!x.blocked&&!x.done).forEach(x=>$('all').checked?selected.add(x.id):selected.delete(x.id));render()};\n$('clear').onclick=()=>{selected.clear();render()};\n$('setCancel').onclick=()=>{if(selected.size&&confirm('將所選 '+selected.size+' 筆設定為取消回報？尚未寫入資料。')){items.filter(x=>selected.has(x.id)).forEach(x=>getEdit(x).action='cancel');render()}};\n$('setModify').onclick=()=>{items.filter(x=>selected.has(x.id)).forEach(x=>getEdit(x).action='modify');render()};\n$('setCommon').onclick=()=>{const k=$('commonField').value,v=$('commonValue').value;if(!k||!v.trim()||!selected.size){$('status').textContent='請選取回報、共同欄位及新值';return}if(!confirm('將所選回報的「'+$('commonField').selectedOptions[0].textContent+'」改為「'+v+'」？尚未儲存。'))return;const chosen=items.filter(x=>selected.has(x.id));if(chosen.some(x=>!Object.prototype.hasOwnProperty.call(x.fields,k)))return;chosen.forEach(x=>{const e=getEdit(x);e.action='modify';if(v===x.fields[k])delete e.patch[k];else e.patch[k]=v});$('status').textContent='共同更正已套用，尚未儲存';render()};\nfunction appendResult(result){const box=$('results');box.classList.remove('hidden');const item=items.find(x=>x.id===result.id);box.append(el('div',(item?nameOf(item)+' ｜ ':'')+result.id+'：'+result.message,result.ok?'ok':'err'));if(item){selected.delete(item.id);if(result.ok)item.done=result.message;else item.blocked=(result.needsCheck?'需人工核對：':'未完成：')+result.message}}\nasync function apply(decision){if(busy)return;const note=$('note').value.trim();if(note.length<4||note.length>500){$('status').textContent='請填寫4至500字的處理說明';return}const chosen=items.filter(x=>selected.has(x.id)&&!x.blocked&&!x.done);if(!chosen.length)return;\n const data=chosen.map(x=>{const e=direct?getEdit(x):null;return {id:x.id,fingerprint:x.fingerprint,action:direct?e.action:decision,patch:direct&&e.action==='modify'?e.patch:{}}});\n if(direct){const missing=data.filter(x=>x.action==='modify'&&!Object.keys(x.patch).length);if(missing.length){$('status').textContent='有 '+missing.length+' 筆選擇更正但未修改任何欄位，請先更正或取消勾選';return}}\n const hidden=chosen.filter(x=>!visible().includes(x)).length,cancel=direct?data.filter(x=>x.action==='cancel').length:chosen.filter(x=>x.action==='cancel').length;\n const actionText=direct?'更正 '+(chosen.length-cancel)+' 筆、取消 '+cancel+' 筆':(decision==='approve'?'核准':'拒絕')+' '+chosen.length+' 筆（含取消申請 '+cancel+' 筆）';\n if(!confirm('最後確認：'+actionText+'。'+(hidden?'\\n其中 '+hidden+' 筆因搜尋篩選未顯示。':'')+'\\n每筆獨立驗證及保留紀錄；失敗不會強制覆蓋。確定執行？'))return;\n $('results').replaceChildren();setBusy(true);let success=0,failed=0,completed=0;try{\n  for(let i=0;i<data.length;i+=5){$('status').textContent='處理中 '+completed+'／'+data.length+'，請勿關閉視窗';const result=await rpc('adminBatchApply',[MODE,data.slice(i,i+5),note]);result.forEach(r=>{appendResult(r);if(r.ok)success++;else failed++;completed++})}\n  $('status').textContent='完成：成功 '+success+' 筆、未完成 '+failed+' 筆。';\n }catch(e){$('status').textContent='批次中斷，已確認成功 '+success+' 筆、未完成 '+failed+' 筆。其餘結果不明，請先重新查詢／核對操作紀錄，勿直接重送。';$('results').classList.remove('hidden');$('results').append(el('div',e.message,'err'));data.slice(completed).forEach(r=>{const x=items.find(a=>a.id===r.id);if(x)x.blocked='執行結果未確認，請重新查詢';selected.delete(r.id)})}\n finally{setBusy(false);render()}\n}\n$('apply').onclick=()=>apply('approve');$('reject').onclick=()=>apply('reject');\n$('search').onclick=()=>direct?searchDirect():render();$('refresh').onclick=()=>direct?searchDirect():(selected.size&&!confirm('重新整理會清除選取，確定繼續？')?null:loadReview());$('query').oninput=()=>{if(!direct)render()};$('query').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();direct?searchDirect():render()}};$('type').onchange=()=>{if(!direct)render()};$('actionFilter').onchange=render;\n$('heading').textContent=direct?'管理員批次更正／取消回報':'批次審核修改／取消申請';$('description').textContent=direct?'搜尋歷史回報，展開每筆資料修改欄位，或勾選批次取消。原始回報不會被刪除。':'勾選需要審核的申請，檢查原因、修改內容及照片，再統一核准或拒絕。';\nif(direct){$('reject').classList.add('hidden');$('actionFilter').classList.add('hidden');['setCancel','setModify','common'].forEach(id=>$(id).classList.remove('hidden'));$('apply').textContent='確認批次更正／取消';$('list').replaceChildren(el('div','請先輸入姓名、單位、區域、日期或回報編號搜尋。','notice'));rpc('adminBatchTypes',[]).then(fillTypes).catch(e=>$('status').textContent=e.message);updateCount()}else loadReview();\n</script></body></html>";}
