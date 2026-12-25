@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-new-review-20261225-v27';
+const API_BUILD='personal-class-four-day-cap-20261225-v28';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -816,7 +816,7 @@ function personalClassActiveEntries_(p){
       const obj={};TYPES.personalClass.fields.forEach((k,j)=>obj[k]=r[j+3]);
       if(!personalClassSameStudent_(obj,p))return;
       if(seen.has(id))throw new Error('個人進階班回報編號重複，請管理員核對');
-      seen.add(id);entries.push({id,obj,submittedAt:r[1]});
+      seen.add(id);entries.push({id,obj,submittedAt:r[1],photo:String(r[r.length-1]||'')});
     });
   });
   return entries;
@@ -838,22 +838,61 @@ function personalClassAppendRows_(sh,rows,width){
   sh.getRange(last+1,1,rows.length,width).setValues(rows);
   return last+1;
 }
-function personalClassSubmissionPlan_(dates,active,pending,p){
-  const existing=new Map(),open=new Set(),inBatch=new Map();
+// Exact bytes only. Do not infer attendance from image similarity.
+function personalClassPhotoHash_(bytes){
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,bytes).map(n=>('0'+(n&255).toString(16)).slice(-2)).join('');
+}
+function personalClassHistoricalPhotoHashes_(candidates){
+  if(!candidates.length)return [];
+  const hashes=new Map(),wanted=new Set(candidates.map(e=>e.id)),sh=sheet_().getSheetByName('個人進階班回報判讀紀錄');
+  if(sh&&sh.getLastRow()>1&&sh.getLastColumn()>=17&&sh.getRange(1,17).getDisplayValue()==='原始照片SHA256'){
+    sh.getRange(2,13,sh.getLastRow()-1,5).getValues().forEach(r=>{
+      const id=String(r[0]||'');
+      if(wanted.has(id)&&/^[a-f0-9]{64}$/.test(String(r[4]||'')))hashes.set(JSON.stringify([id,String(r[3]||'')]),String(r[4]));
+    });
+  }
+  const byUrl=new Map();
+  return candidates.flatMap(e=>{
+    // One photo is required per lesson; older multiple-photo records cannot be matched safely.
+    const url=String(e.photo||'').trim(),key=JSON.stringify([e.id,url]);
+    if(!url||url.includes('\n'))return [];
+    let hash=hashes.get(key)||byUrl.get(url);
+    if(!hash&&!byUrl.has(url)){
+      const id=/^https:\/\/drive\.google\.com\/(?:file\/d\/|open\?id=)([-\w]+)/.exec(url);
+      if(id){try{hash=personalClassPhotoHash_(DriveApp.getFileById(id[1]).getBlob().getBytes());}
+        catch(err){Logger.log('舊照片無法比對 '+e.id+'：'+String(err.message||err));}}
+      byUrl.set(url,hash||'');
+    }
+    return hash?[{...e,hash}]:[];
+  });
+}
+function personalClassSubmissionPlan_(dates,active,pending,p,duplicates){
+  const existing=new Map(),open=new Map(),inBatch=new Map(),mentor=String(p.mentor).trim();
   active.forEach(e=>{
     const day=personalClassDateKey_(e.obj.eventDate);
     if(!existing.has(day))existing.set(day,[]);
     existing.get(day).push(e);
   });
-  pending.forEach(r=>{if(r[13]==='待審核'&&personalClassSameStudent_(personalClassQueueFields_(r),p))open.add(personalClassDateKey_(r[9]));});
+  pending.forEach(r=>{
+    if(r[13]!=='待審核'||!personalClassSameStudent_(personalClassQueueFields_(r),p))return;
+    const day=personalClassDateKey_(r[9]);
+    if(!open.has(day))open.set(day,[]);
+    open.get(day).push(r);
+  });
   return dates.map((raw,i)=>{
     const day=personalClassDateKey_(raw),related=existing.get(day)||[],prior=inBatch.get(day)||0;
-    inBatch.set(day,prior+1);
-    const other=related.some(e=>String(e.obj.mentor).trim()!==String(p.mentor).trim());
-    const reason=other?'其他成全者已有同日回報，待審核':related.length+prior>=4?'同日累計可能超過四堂，待審核':
-      related.length?'先前批次已回報相同日期，待審核':open.has(day)?'同日期已有待審核回報，待審核':'';
-    return {position:i+1,eventDate:day,added:!reason,pending:!!reason,reason:reason||'已新增',
-      related:related.map(e=>({id:e.id,mentor:String(e.obj.mentor),submittedAt:personalClassAuditTime_(e.submittedAt)}))};
+    const relations=related.map(e=>({id:e.id,mentor:String(e.obj.mentor),submittedAt:personalClassAuditTime_(e.submittedAt)}));
+    const dup=duplicates&&duplicates[i];
+    if(dup)return {position:i+1,eventDate:day,added:false,pending:false,skipped:true,
+      reason:'相同成全者、班員、班別、日期及照片已有回報，本次略過',photo:dup.photo,
+      related:relations.concat(relations.some(e=>e.id===dup.id)?[]:[{id:dup.id,mentor:String(dup.obj.mentor),submittedAt:personalClassAuditTime_(dup.submittedAt)}])};
+    const first=related.slice().sort((a,b)=>new Date(a.submittedAt)-new Date(b.submittedAt)||String(a.id).localeCompare(String(b.id)))[0];
+    const firstPending=(open.get(day)||[]).slice().sort((a,b)=>new Date(a[2])-new Date(b[2])||String(a[0]).localeCompare(String(b[0])))[0];
+    const other=first?String(first.obj.mentor).trim()!==mentor:!!firstPending&&String(firstPending[7]).trim()!==mentor;
+    const ownCount=related.filter(e=>String(e.obj.mentor).trim()===mentor).length;
+    const reason=other?'其他成全者已有優先回報，待審核':ownCount+prior>=4?'同日累計超過四堂，待審核':'';
+    if(!reason)inBatch.set(day,prior+1);
+    return {position:i+1,eventDate:day,added:!reason,pending:!!reason,reason:reason||'已新增',related:relations};
   });
 }
 function submitPersonalClassBatch_(p){
@@ -874,9 +913,21 @@ function submitPersonalClassBatch_(p){
     const changes=changeSheet_(),inReview=new Set();
     if(changes.getLastRow()>1)changes.getRange(2,1,changes.getLastRow()-1,9).getValues().forEach(r=>{if(r[1]&&String(r[8])==='待審核')inReview.add(String(r[1]));});
     if(active.some(e=>String(e.obj.mentor).trim()===String(p.mentor).trim()&&inReview.has(e.id)))throw new Error('這位班員的原回報正在等待修改／取消審核，請管理員先處理');
-    const details=personalClassSubmissionPlan_(dates,active,personalClassQueueRows_(queue),p);
+    const queueRows=personalClassQueueRows_(queue),mentor=String(p.mentor).trim(),days=new Set(dates.map(personalClassDateKey_));
+    const candidates=active.filter(e=>String(e.obj.mentor).trim()===mentor&&days.has(personalClassDateKey_(e.obj.eventDate)));
+    queueRows.forEach(r=>{
+      if(r[13]!=='待審核')return;
+      const obj=personalClassQueueFields_(r);
+      if(personalClassSameStudent_(obj,p)&&String(obj.mentor).trim()===mentor&&days.has(obj.eventDate))
+        candidates.push({id:String(r[0]),obj,submittedAt:r[2],photo:String(r[11]||'')});
+    });
+    const inputHashes=files.map(f=>personalClassPhotoHash_(Utilities.base64Decode(f.data)));
+    const oldHashes=personalClassHistoricalPhotoHashes_(candidates);
+    const duplicates=dates.map((raw,i)=>oldHashes.find(e=>personalClassDateKey_(e.obj.eventDate)===personalClassDateKey_(raw)&&e.hash===inputHashes[i]));
+    const details=personalClassSubmissionPlan_(dates,active,queueRows,p,duplicates);
+    details.forEach((d,i)=>{d.hash=inputHashes[i];});
     const existingSessions=active.filter(e=>String(e.obj.mentor).trim()===String(p.mentor).trim()).map(e=>Number(e.obj.session)).sort((a,b)=>a-b);
-    const when=new Date(),batchId=Utilities.getUuid(),upcoming=[],prepared=[],held=[],photoFolder=photosFolder_();
+    const when=new Date(),batchId=Utilities.getUuid(),upcoming=[],prepared=[],held=[],photoFolder=details.some(d=>!d.skipped)?photosFolder_():null;
     // Plan and validate all permanent numbers before uploading any photo.
     details.forEach((d,i)=>{
       if(!d.added)return;
@@ -887,6 +938,7 @@ function submitPersonalClassBatch_(p){
     const credit=personalClassCreditGroups_(active.concat(upcoming)).find(g=>personalClassSameStudent_({unit:g.unit,district:g.district,student:g.student,classType:g.level},p)&&g.mentor===String(p.mentor).trim());
     const effectiveSessions=credit?credit.creditedSessions:0;
     details.forEach((d,i)=>{
+      if(d.skipped)return;
       const id=d.id||Utilities.getUuid(),pass=issueSecret_(),urls=storePhotos_([files[i]],id,created,photoFolder);
       d.id=id;d.photo=urls.join('\n');
       if(d.added)prepared.push({id,pass,session:d.session,date:d.eventDate,
@@ -905,7 +957,7 @@ function submitPersonalClassBatch_(p){
       personalClassAppendRows_(idx,prepared.map(o=>[o.id,'personalClass',o.pass.salt,o.pass.hash,'已回報',1,when,when]),INDEX_HEADERS.length);
     }
     const auditSaved=savePersonalClassBatchAudit_(batchId,when,p,details,prepared,effectiveSessions);
-    return {ok:true,group:true,batchId,auditSaved,details:details.map(d=>({position:d.position,eventDate:d.eventDate,added:d.added,pending:d.pending,reason:d.reason})),
+    return {ok:true,group:true,batchId,auditSaved,details:details.map(d=>({position:d.position,eventDate:d.eventDate,added:d.added,pending:d.pending,skipped:!!d.skipped,reason:d.reason})),
       qualifiedPeople:effectiveSessions>=count?1:0,qualifiedLevel:String(p.classType),existingSessions,
       addedSessions:prepared.map(o=>o.session),effectiveSessions,requiredSessions:count,
       receipts:prepared.map(o=>({id:o.id,lookupPassword:o.pass.password,session:o.session,eventDate:o.date})),
@@ -4228,8 +4280,11 @@ function savePersonalClassBatchAudit_(batchId,when,p,details,prepared,effective)
     const photoHeader='原始照片連結',oldHeader=sh.getRange(1,16).getDisplayValue();
     if(oldHeader&&oldHeader!==photoHeader)throw new Error('原始照片欄位不符');
     if(!oldHeader)sh.getRange(1,16).setValue(photoHeader);
+    const hashHeader='原始照片SHA256',oldHashHeader=sh.getRange(1,17).getDisplayValue();
+    if(oldHashHeader&&oldHashHeader!==hashHeader)throw new Error('照片比對欄位不符');
+    if(!oldHashHeader)sh.getRange(1,17).setValue(hashHeader);
     let j=0;
-    const rows=details.map(d=>[when,batchId,safeText_(p.country),safeText_(p.unit),safeText_(p.district),safeText_(p.classType),safeText_(p.mentor),safeText_(p.student),d.position,d.eventDate,d.pending?'待審核':d.added?'已新增':'未新增',d.reason,d.id||(d.added?prepared[j++].id:''),JSON.stringify(d.related),effective,d.photo||'']);
+    const rows=details.map(d=>[when,batchId,safeText_(p.country),safeText_(p.unit),safeText_(p.district),safeText_(p.classType),safeText_(p.mentor),safeText_(p.student),d.position,d.eventDate,d.skipped?'重複略過':d.pending?'待審核':d.added?'已新增':'未新增',d.reason,d.id||(d.added?prepared[j++].id:''),JSON.stringify(d.related),effective,d.photo||'',d.hash||'']);
     const start=sh.getLastRow()+1;
     if(sh.getMaxRows()<start+rows.length-1)sh.insertRowsAfter(sh.getMaxRows(),start+rows.length-1-sh.getMaxRows());
     sh.getRange(start,1,rows.length,rows[0].length).setValues(rows);
