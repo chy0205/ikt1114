@@ -195,7 +195,7 @@ function reportFields_(type){
 function isPersonalClassDate_(key){return /^classDate(?:[1-9]|10)$/.test(key);}
 const TEMPLE_NAME_PLACEHOLDER='請不要打"佛堂、堂、公堂"，只需打名字EX:OO公堂只需打OO兩個字';
 const TYPE_LABELS={personal:{eventDate:'辦道日期',count:'此次渡眾人數',files:'上傳求道卡'},family:{temple:'佛堂名稱',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},public:{temple:'公堂名稱',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},personalClass:{eventDate:'上課日期',files:'上傳上課出席表'},publicClass:{temple:'公堂名稱',session:'已完成堂次',count:'累計已達標班員人數',files:'上傳上課出席表'},temple:{eventDate:'正式安堂日期',files:'上傳安堂當天照片（佛堂須入鏡）'},cleanTemple:{temple:'佛堂名稱',lunarMonth:'農曆年月',lunarDay:'農曆回報日',eventDate:'實際整理日期',files:'上傳整理後佛堂周圍的照片'}};
-const TYPE_HELP={personal:'每次個人渡眾回報都需要附上求道卡。',family:'獲獎結算時，需提供辦道簿供核實；可先選擇上傳照片。',public:'公堂渡眾需填寫姓名與區域；辦道簿可先上傳，結算時仍須核實。',personalClass:'每次最少回報1堂：禮行最多6堂、義理最多8堂、仁德最多10堂。只填這次上課的日期，再依日期順序選擇相同張數照片；空白日期不需填寫。',publicClass:'請先選擇已完成堂次，再填寫同一公堂、同一班別截至該堂次累計已達標的班員人數（不是本次新增人數）。禮行滿6堂、義理滿8堂、仁德滿10堂，且累計達10人，才可領獎；相同人數不要重複加總。請上傳進階班出席表。',temple:'必須已正式完成安堂，並上傳佛堂入鏡的當天照片。',cleanTemple:'同一佛堂在同一農曆月份回報兩次即可，不限定初一或十五。兩筆須有不同的實際整理日期，並上傳整理照片。'};
+const TYPE_HELP={personal:'每次個人渡眾回報都需要附上求道卡。',family:'獲獎結算時，需提供辦道簿供核實；可先選擇上傳照片。',public:'公堂渡眾需填寫姓名與區域；辦道簿可先上傳，結算時仍須核實。',personalClass:'每次最少回報1堂：禮行最多6堂、義理最多8堂、仁德最多10堂。只填這次上課的日期，再依日期順序選擇相同張數照片；空白日期不需填寫。首次同批同日期最多四堂直接認列；後續補登同日期或超過四堂會先進入新增待審核，不必重送。',publicClass:'請先選擇已完成堂次，再填寫同一公堂、同一班別截至該堂次累計已達標的班員人數（不是本次新增人數）。禮行滿6堂、義理滿8堂、仁德滿10堂，且累計達10人，才可領獎；相同人數不要重複加總。請上傳進階班出席表。',temple:'必須已正式完成安堂，並上傳佛堂入鏡的當天照片。',cleanTemple:'同一佛堂在同一農曆月份回報兩次即可，不限定初一或十五。兩筆須有不同的實際整理日期，並上傳整理照片。'};
 const LABEL = {country:'國家',unit:'單位',district:'區域',reporterName:'回報人姓名',guide:'引師姓名',
   temple:'佛堂／公堂名稱',host:'壇主姓名',mentor:'成全者姓名',student:'班員姓名(一次請填寫一位)',
   eventDate:'辦道／上課／正式安堂日期',count:'渡眾／達標人數',classType:'進階班類別',
@@ -688,6 +688,8 @@ el('reviewSend').addEventListener('click',async()=>{
     if(snapshot.type==='personalClass'){
       const total=PERSONAL_CLASS_LIMITS[snapshot.values.classType];
       const added=Array.isArray(data.addedSessions)?data.addedSessions:[];
+      const held=Array.isArray(data.pendingReceipts)?data.pendingReceipts:[];
+      if(held.some(x=>!x.id||!x.lookupPassword||!x.eventDate))throw new Error('待審核回報憑證不完整，請勿重送');
       const credited=Number(data.effectiveSessions),qualified=Number(data.qualifiedPeople);
       if(!Array.isArray(data.receipts)||data.receipts.length!==added.length||
          !Number.isInteger(credited)||credited<0||
@@ -695,13 +697,14 @@ el('reviewSend').addEventListener('click',async()=>{
          data.receipts.some(x=>!added.includes(Number(x.session))||!x.id||!x.lookupPassword))
         throw new Error('後端回傳堂次或憑證不完整；請管理員核對，避免重複回報');
       data.receipts.forEach(x=>showSuccessfulReceipts_(x.id,x.lookupPassword,'第'+x.session+'堂 '+x.eventDate));
+      held.forEach(x=>showSuccessfulReceipts_(x.id,x.lookupPassword,'待審核 '+x.eventDate));
       status.textContent=snapshot.values.classType+'已核對'+snapshot.values.mentor+'成全'+snapshot.values.student+
-        '的紀錄，共'+credited+'堂有效課程；這次新增'+added.length+'筆。'+
+        '的紀錄，共'+credited+'堂有效課程；這次直接認列'+added.length+'筆，新增待審核'+held.length+'筆（審核前不計成績）。'+
         (qualified===1?'已達標，計入這位成全者的達標班員1人。':'尚未達標，累積'+total+'堂才計1人。')+
-        (added.length?'請保存下方新回報的查詢憑證。':'沒有新增紀錄，原有憑證不變。');
+        (added.length||held.length?'請保存下方新回報的查詢憑證；待審核不必重送。':'沒有新增紀錄，原有憑證不變。');
       if(Array.isArray(data.details)){
         const lines=data.details.map(d=>'第'+d.position+'筆｜'+d.eventDate+'｜'+d.reason);
-        status.textContent+='\n本次填寫 '+data.details.length+' 筆，新增 '+added.length+' 筆，未新增 '+(data.details.length-added.length)+' 筆。\n'+lines.join('\n');
+        status.textContent+='\n本次填寫 '+data.details.length+' 筆，直接新增 '+added.length+' 筆，待審核 '+held.length+' 筆，未保存 '+(data.details.length-added.length-held.length)+' 筆。\n'+lines.join('\n');
         if(data.batchId)status.textContent+='\n判讀批次編號：'+data.batchId;
         if(data.auditSaved===false)status.textContent+='\n判讀紀錄未能保存，請截圖提供管理員；已新增回報請勿重送。';
       }else{
@@ -782,14 +785,14 @@ function renderLookup(data){
   info.append(list);
   const unavailable=data.hasPendingRequest||data.status==='已取消';
   el('openModify').disabled=unavailable;el('openCancel').disabled=unavailable;
-  if(data.hasPendingRequest){const n=document.createElement('p');n.className='muted-note';n.textContent='此筆回報已有待審核申請，處理完畢前不能重複申請。';info.append(n);}
+  if(data.hasPendingRequest){const n=document.createElement('p');n.className='muted-note';n.textContent=data.newReview?(data.status==='新增已拒絕'?'此筆新增回報已拒絕，不計入成績。':'新增回報待審核，核准前不計入成績，請勿重送。'):'此筆回報已有待審核申請，處理完畢前不能重複申請。';info.append(n);}
 }
 el('lookupForm').addEventListener('submit',async e=>{
   e.preventDefault();foundReport=null;el('lookupResult').classList.add('hidden');
   const button=el('lookupSubmit');button.disabled=true;button.textContent='查詢中…';
   try{
     const data=await apiPost({action:'lookup',id:el('lookupId').value.trim(),lookupPassword:el('lookupPassword').value});
-    renderLookup(data);statusMessage('lookupStatus','查詢成功。請核對資料，若有錯誤可提出修改或取消申請。');
+    renderLookup(data);statusMessage('lookupStatus',data.newReview?'查詢成功，請查看新增審核狀態。':'查詢成功。請核對資料，若有錯誤可提出修改或取消申請。');
   }catch(err){statusMessage('lookupStatus',err.message,true);}
   finally{button.disabled=false;button.textContent='查詢回報';}
 });
