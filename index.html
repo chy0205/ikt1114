@@ -195,7 +195,7 @@ function reportFields_(type){
 function isPersonalClassDate_(key){return /^classDate(?:[1-9]|10)$/.test(key);}
 const TEMPLE_NAME_PLACEHOLDER='請不要打"佛堂、堂、公堂"，只需打名字EX:OO公堂只需打OO兩個字';
 const TYPE_LABELS={personal:{eventDate:'辦道日期',count:'此次渡眾人數',files:'上傳求道卡'},family:{temple:'佛堂名稱',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},public:{temple:'公堂名稱',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},personalClass:{eventDate:'上課日期',files:'上傳上課出席表'},publicClass:{temple:'公堂名稱',session:'已完成堂次',count:'累計已達標班員人數',files:'上傳上課出席表'},temple:{eventDate:'正式安堂日期',files:'上傳安堂當天照片（佛堂須入鏡）'},cleanTemple:{temple:'佛堂名稱',lunarMonth:'農曆年月',lunarDay:'農曆回報日',eventDate:'實際整理日期',files:'上傳整理後佛堂周圍的照片'}};
-const TYPE_HELP={personal:'每次個人渡眾回報都需要附上求道卡。',family:'獲獎結算時，需提供辦道簿供核實；可先選擇上傳照片。',public:'公堂渡眾需填寫姓名與區域；辦道簿可先上傳，結算時仍須核實。',personalClass:'每次最少回報1堂：禮行最多6堂、義理最多8堂、仁德最多10堂。只填這次上課的日期，再依日期順序選擇相同張數照片；空白日期不需填寫。首次同批同日期最多四堂直接認列；後續補登同日期或超過四堂會先進入新增待審核，不必重送。',publicClass:'請先選擇已完成堂次，再填寫同一公堂、同一班別截至該堂次累計已達標的班員人數（不是本次新增人數）。禮行滿6堂、義理滿8堂、仁德滿10堂，且累計達10人，才可領獎；相同人數不要重複加總。請上傳進階班出席表。',temple:'必須已正式完成安堂，並上傳佛堂入鏡的當天照片。',cleanTemple:'同一佛堂在同一農曆月份回報兩次即可，不限定初一或十五。兩筆須有不同的實際整理日期，並上傳整理照片。'};
+const TYPE_HELP={personal:'每次個人渡眾回報都需要附上求道卡。',family:'獲獎結算時，需提供辦道簿供核實；可先選擇上傳照片。',public:'公堂渡眾需填寫姓名與區域；辦道簿可先上傳，結算時仍須核實。',personalClass:'每次最少回報1堂：禮行最多6堂、義理最多8堂、仁德最多10堂。只填這次上課的日期，再依日期順序選擇相同張數照片；空白日期不需填寫。同日期跨批次累計最多四堂直接認列；超過四堂或其他成全者已優先回報時進入待審核。完全相同的既有回報與照片將自動略過，不必重送。',publicClass:'請先選擇已完成堂次，再填寫同一公堂、同一班別截至該堂次累計已達標的班員人數（不是本次新增人數）。禮行滿6堂、義理滿8堂、仁德滿10堂，且累計達10人，才可領獎；相同人數不要重複加總。請上傳進階班出席表。',temple:'必須已正式完成安堂，並上傳佛堂入鏡的當天照片。',cleanTemple:'同一佛堂在同一農曆月份回報兩次即可，不限定初一或十五。兩筆須有不同的實際整理日期，並上傳整理照片。'};
 const LABEL = {country:'國家',unit:'單位',district:'區域',reporterName:'回報人姓名',guide:'引師姓名',
   temple:'佛堂／公堂名稱',host:'壇主姓名',mentor:'成全者姓名',student:'班員姓名(一次請填寫一位)',
   eventDate:'辦道／上課／正式安堂日期',count:'渡眾／達標人數',classType:'進階班類別',
@@ -704,7 +704,7 @@ el('reviewSend').addEventListener('click',async()=>{
         (added.length||held.length?'請保存下方新回報的查詢憑證；待審核不必重送。':'沒有新增紀錄，原有憑證不變。');
       if(Array.isArray(data.details)){
         const lines=data.details.map(d=>'第'+d.position+'筆｜'+d.eventDate+'｜'+d.reason);
-        status.textContent+='\n本次填寫 '+data.details.length+' 筆，直接新增 '+added.length+' 筆，待審核 '+held.length+' 筆，未保存 '+(data.details.length-added.length-held.length)+' 筆。\n'+lines.join('\n');
+        status.textContent+='\n本次填寫 '+data.details.length+' 筆，直接新增 '+added.length+' 筆，待審核 '+held.length+' 筆，未新增（含重複略過） '+(data.details.length-added.length-held.length)+' 筆。\n'+lines.join('\n');
         if(data.batchId)status.textContent+='\n判讀批次編號：'+data.batchId;
         if(data.auditSaved===false)status.textContent+='\n判讀紀錄未能保存，請截圖提供管理員；已新增回報請勿重送。';
       }else{
