@@ -981,13 +981,14 @@ function requireSecuritySetup_(){
 function managementSheet_(name,headers){
   const ss=sheet_();let sh=ss.getSheetByName(name);
   if(!sh)sh=ss.insertSheet(name);
-  if(sh.getLastRow()===0)sh.getRange(1,1,1,headers.length).setValues([headers]);
+  const isNew=sh.getLastRow()===0;
+  if(isNew)sh.getRange(1,1,1,headers.length).setValues([headers]);
   else {
     const got=sh.getRange(1,1,1,headers.length).getDisplayValues()[0];
     if(headers.some((h,i)=>h!==got[i]))throw new Error(name+' 欄位結構不符，停止操作');
   }
   const timeColumns={'回報索引':[7,8],'修改申請':[10,11],'操作紀錄':[1],'個人進階班回報判讀紀錄':[1]};
-  (timeColumns[name]||[]).forEach(c=>sh.getRange(2,c,sh.getMaxRows()-1,1).setNumberFormat('yyyy/MM/dd HH:mm:ss'));
+  if(isNew)(timeColumns[name]||[]).forEach(c=>sh.getRange(2,c,sh.getMaxRows()-1,1).setNumberFormat('yyyy/MM/dd HH:mm:ss'));
   return sh;
 }
 function indexSheet_(){return managementSheet_('回報索引',INDEX_HEADERS);}
@@ -1030,9 +1031,10 @@ function reportSheets_(type){
 function reportSheet_(type,year){
   const ss=sheet_(),name=yearlyReportName_(type,year||reportYear_());
   let sh=ss.getSheetByName(name);
+  const isNew=!sh;
   if(!sh)sh=ss.insertSheet(name);
   ensureSchema_(sh,type);
-  sh.getRange(2,2,sh.getMaxRows()-1,1).setNumberFormat('yyyy/MM/dd HH:mm:ss');return sh;
+  if(isNew)sh.getRange(2,2,sh.getMaxRows()-1,1).setNumberFormat('yyyy/MM/dd HH:mm:ss');return sh;
 }
 function findReport_(type,id){
   let answer=null;
