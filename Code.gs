@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-history-diagnosis-20261225-v25';
+const API_BUILD='personal-class-same-day-append-20261225-v26';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -811,7 +811,7 @@ function submitPersonalClassBatch_(p){
     // 一次可以提交1至N堂；只有累計滿6／8／10堂才算達標班員1人。
     // 為相容舊表，每堂沿用一筆證明紀錄；統計／領獎按同區成全者＋班員＋班別去重，只計1人。
     // 依成全者、班員、班別及區域逐人累計不同堂次，同一天最多認列四堂。
-    // 已存日期保留；新日期可以新增下一堂次，即使之前已填滿整張6／8／10堂表單。
+    // 已存紀錄保留；同日補登及新日期皆新增下一堂次，交由同日核對清冊確認。
     const idx=indexSheet_(),indexStatus={},pendingById={};
     if(idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues()
       .forEach(r=>{if(r[0])indexStatus[String(r[0])]=String(r[4]||'已回報');});
@@ -844,13 +844,12 @@ function submitPersonalClassBatch_(p){
     }
     // The form always displays 1..N, but these are form positions, NOT permanent session IDs.
     // A later batch with genuinely new dates must not be skipped because IDs 1..N already exist.
-    // Existing calendar dates are kept intact; new dates are appended in this submission.
+    // Same-day additional lessons may be appended across batches; review same-day records and cap credit at four.
     // Within a fresh batch multiple classes on the same day remain permitted (up to four).
     const existingSessions=Object.keys(existingBySession).map(Number).sort((a,b)=>a-b);
-    const oldDates=new Set(Object.keys(oldDateCounts)),newDateCounts={},missing=[];
+    const newDateCounts={},missing=[];
     dates.forEach((raw,i)=>{
       const day=personalClassDateKey_(raw);
-      if(oldDates.has(day))return;
       const n=(newDateCounts[day]||0)+1;
       newDateCounts[day]=n;
       missing.push(i); // same-day fifth and later are preserved for admin review; scoring caps at four.
@@ -895,12 +894,12 @@ function submitPersonalClassBatch_(p){
     const qualifiedPeople=effectiveSessions>=count?1:0;
     const batchId=Utilities.getUuid();
     const details=dates.map((raw,i)=>{
-      const day=personalClassDateKey_(raw),prior=oldDates.has(day);
+      const day=personalClassDateKey_(raw),prior=!!oldDateCounts[day];
       const related=allStudentEntries.filter(e=>personalClassDateKey_(e.obj.eventDate)===day);
-      const cross=prior?false:!!preclaimedDates[day];
-      const excess=!prior&&!cross&&newDateCounts[day]>4;
-      return {position:i+1,eventDate:day,added:!prior,
-        reason:prior?'相同日期已有回報，本次未新增':cross?'已新增，但該日期由其他成全者優先認列':excess?'已新增，同日超過四堂，最多認列四堂，待管理員核對':'已新增',
+      const cross=!!preclaimedDates[day];
+      const excess=datesForScore[day]>4;
+      return {position:i+1,eventDate:day,added:true,
+        reason:cross?'已新增，但該日期由其他成全者優先認列':excess?'已新增，同日累計超過四堂，最多認列四堂，待管理員核對':prior||newDateCounts[day]>1?'已新增，同日多筆請核對是否為不同堂課':'已新增',
         related:related.map(e=>({id:e.id,mentor:String(e.obj.mentor),submittedAt:personalClassAuditTime_(e.submittedAt)}))};
     });
     const publicDetails=details.map(d=>({position:d.position,eventDate:d.eventDate,added:d.added,reason:d.reason}));
