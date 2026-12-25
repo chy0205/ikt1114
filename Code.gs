@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-report-details-20261225-v24';
+const API_BUILD='personal-class-history-diagnosis-20261225-v25';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -1660,6 +1660,7 @@ function onOpen(e){
     .addItem('查詢回報編號…','adminLookupSelected')
     .addItem('修正回報與審核時間顯示…','adminFormatReportTimes')
     .addItem('依姓名查個人進階班歷史堂次…','adminSearchPersonalClassHistory')
+    .addItem('個人進階班歷史回報診斷…','adminDiagnosePersonalClassHistory')
     .addItem('重設回報查詢密碼…','resetLookupPasswordSelected')
     .addSeparator()
     .addItem('審核修改／取消申請…','adminReviewPending')
@@ -4205,4 +4206,118 @@ function adminFormatReportTimes(){
     });
   }finally{lock.releaseLock();}
   SpreadsheetApp.getUi().alert('已調整 '+n+' 張工作表的時間顯示格式。未修改原始值。試算表時區：'+ss.getSpreadsheetTimeZone());
+}
+
+
+/** 管理員唯讀診斷：依現行認列規則逐筆解釋，不更動原始資料、索引或領獎。 */
+function personalClassHistoryDecisions_(entries){
+  const owners=new Map(),groups=new Map(),result=new Map();
+  const sorted=entries.slice().sort((a,b)=>a.timestamp-b.timestamp||String(a.id).localeCompare(String(b.id)));
+  sorted.forEach(e=>{
+    if(e.invalid||e.cancelled)return;
+    const dayKey=JSON.stringify([e.unit,e.district,e.student,e.level,e.day]);
+    if(!owners.has(dayKey))owners.set(dayKey,e);
+    const owner=owners.get(dayKey);
+    if(owner.mentor!==e.mentor){
+      result.set(e,{credit:0,reason:'其他成全者同日優先認列',ref:owner});return;
+    }
+    const key=JSON.stringify([e.unit,e.district,e.mentor,e.student,e.level]);
+    if(!groups.has(key))groups.set(key,{sessions:new Map(),days:new Map(),total:0});
+    const g=groups.get(key);
+    if(g.sessions.has(e.session)){
+      result.set(e,{credit:0,reason:'相同堂次已存在',ref:g.sessions.get(e.session)});return;
+    }
+    g.sessions.set(e.session,e);
+    const dayRows=g.days.get(e.day)||[];
+    dayRows.push(e);g.days.set(e.day,dayRows);
+    if(dayRows.length>4){result.set(e,{credit:0,reason:'同日超過四堂',ref:dayRows[0]});return;}
+    g.total++;
+    result.set(e,{credit:1,reason:'有效認列',ref:null});
+  });
+  return {result,groups};
+}
+function adminDiagnosePersonalClassHistory(){
+  requireAdmin_();
+  const ui=SpreadsheetApp.getUi(),p=ui.prompt('個人進階班歷史回報診斷',
+    '輸入成全者或班員姓名（可輸入部分姓名）。將一併查詢相關班員的其他成全者及所有年度資料。',ui.ButtonSet.OK_CANCEL);
+  if(p.getSelectedButton()!==ui.Button.OK)return;
+  const q=p.getResponseText().trim();
+  if(!q||q.length>120)throw new Error('請輸入有效姓名');
+  const lock=LockService.getScriptLock();lock.waitLock(30000);
+  let count=0,groupCount=0;
+  try{
+    const ss=sheet_(),states=new Map(),pending=new Set(),entries=[],idCounts=new Map();
+    const idx=ss.getSheetByName('回報索引'),changes=ss.getSheetByName('修改申請');
+    if(idx&&idx.getLastRow()>1)idx.getRange(2,1,idx.getLastRow()-1,5).getValues().forEach(r=>{
+      if(!r[0])return;const id=String(r[0]);
+      if(states.has(id))throw new Error('回報索引 UUID 重複，請先執行資料健檢：'+id);
+      states.set(id,{type:String(r[1]),status:String(r[4])});
+    });
+    if(changes&&changes.getLastRow()>1)changes.getRange(2,1,changes.getLastRow()-1,9).getValues().forEach(r=>{
+      if(r[1]&&String(r[8])==='待審核')pending.add(String(r[1]));
+    });
+    const headers=headersFor_('personalClass');
+    reportSheets_('personalClass').forEach(sh=>{
+      if(sh.getLastRow()<2)return;
+      const observed=sh.getRange(1,1,1,headers.length).getDisplayValues()[0];
+      if(headers.some((h,i)=>h!==observed[i]))throw new Error(sh.getName()+' 表頭不符，停止診斷');
+      sh.getRange(2,1,sh.getLastRow()-1,headers.length).getValues().forEach((r,i)=>{
+        if(!r[0])return;
+        const id=String(r[0]),obj={};TYPES.personalClass.fields.forEach((k,j)=>obj[k]=r[j+3]);
+        const str=k=>String(obj[k]||'').trim(),state=states.get(id);
+        const e={id,obj,source:sh.getName(),row:i+2,country:str('country'),unit:str('unit'),district:str('district'),
+          mentor:str('mentor'),student:str('student'),level:str('classType'),session:Number(obj.session),
+          submittedAt:r[1],timestamp:new Date(r[1]||0).getTime(),day:'',photo:String(r[r.length-1]||''),
+          status:state?state.status:'舊版無索引',pending:pending.has(id),cancelled:!!state&&state.status==='已取消',invalid:''};
+        try{e.day=personalClassDateKey_(obj.eventDate);}catch(err){e.day=String(obj.eventDate||'');e.invalid='上課日期無效';}
+        if(!e.country||!e.unit||!e.district||!e.mentor||!e.student||!Object.prototype.hasOwnProperty.call(PERSONAL_CLASS_THRESHOLDS_,e.level)||
+           !Number.isInteger(e.session)||e.session<1||e.session>24||!Number.isFinite(e.timestamp)||!r[1])
+          e.invalid='必要欄位、堂次或回報時間異常';
+        if(state&&state.type!=='personalClass')e.invalid='索引類別不符';
+        idCounts.set(id,(idCounts.get(id)||0)+1);entries.push(e);
+      });
+    });
+    entries.forEach(e=>{if(idCounts.get(e.id)>1)e.invalid='原始回報 UUID 重複';});
+    const studentKey=e=>JSON.stringify([e.unit,e.district,e.student,e.level]);
+    const groupKey=e=>JSON.stringify([e.unit,e.district,e.mentor,e.student,e.level]);
+    const targets=new Set(entries.filter(e=>e.mentor.includes(q)||e.student.includes(q)).map(studentKey));
+    const selected=entries.filter(e=>targets.has(studentKey(e)));
+    const {result,groups}=personalClassHistoryDecisions_(selected);
+    const uncertain=new Set(selected.filter(e=>e.invalid&&!e.cancelled).map(studentKey));
+    const dayCounts=new Map();
+    selected.filter(e=>!e.cancelled&&!e.invalid).forEach(e=>{
+      const k=JSON.stringify([groupKey(e),e.day]);dayCounts.set(k,(dayCounts.get(k)||0)+1);
+    });
+    const outHeaders=['來源工作表','原始列號','國別','單位','區域','成全者','班員','班別','上課日期','堂次','回報時間','審核狀態','判讀結果','認列堂數','判讀原因','相關成全者','相關回報時間','相關回報編號','同日筆數','累積有效堂數','達標所需堂數','尚缺堂數','回報編號','照片連結'];
+    selected.sort((a,b)=>groupKey(a).localeCompare(groupKey(b),'zh-Hant')||a.day.localeCompare(b.day)||a.timestamp-b.timestamp||a.id.localeCompare(b.id));
+    const rows=selected.map(e=>{
+      const d=result.get(e),ref=d&&d.ref,g=groups.get(groupKey(e)),total=g?g.total:0,limit=PERSONAL_CLASS_THRESHOLDS_[e.level]||0;
+      const issue=uncertain.has(studentKey(e));
+      const reason=e.cancelled?'已取消，不計入成績':e.invalid|| (d?d.reason:'無法判讀');
+      const notes=[reason];
+      if(e.pending)notes.push('有待審核申請；目前仍按原始資料認列');
+      if(e.status==='舊版無索引')notes.push('舊版無索引，需人工核對');
+      const same=dayCounts.get(JSON.stringify([groupKey(e),e.day]))||0;
+      if(same>1)notes.push('同日多筆，請核對實際堂數');
+      if(issue)notes.push('相關資料有異常，累計僅供參考，正式結算可能停止');
+      return [e.source,e.row,e.country,e.unit,e.district,e.mentor,e.student,e.level,e.day,e.session||'',personalClassAuditTime_(e.submittedAt),
+        e.status+(e.pending?'／待審核':''),e.cancelled?'已取消':e.invalid?'資料異常':d&&d.credit?'有效':'未認列',
+        e.invalid&&!e.cancelled?'':d?d.credit:0,notes.join('；'),ref?ref.mentor:'',ref?personalClassAuditTime_(ref.submittedAt):'',ref?ref.id:'',
+        same,total,limit||'',limit?Math.max(0,limit-total):'',e.id,e.photo].map(v=>typeof v==='string'?safeText_(v):v);
+    });
+    const name='個人進階班歷史診斷',sh=ss.getSheetByName(name)||ss.insertSheet(name);
+    if(sh.getMaxColumns()<outHeaders.length)sh.insertColumnsAfter(sh.getMaxColumns(),outHeaders.length-sh.getMaxColumns());
+    const old=sh.getRange(1,1,1,outHeaders.length).getDisplayValues()[0];
+    if(old.some(Boolean)&&old.some((v,i)=>v!==outHeaders[i]))throw new Error('歷史診斷工作表表頭不同，停止覆寫');
+    if(sh.getMaxRows()<rows.length+1)sh.insertRowsAfter(sh.getMaxRows(),rows.length+1-sh.getMaxRows());
+    if(sh.getLastRow()>1)sh.getRange(2,1,sh.getLastRow()-1,outHeaders.length).clearContent().setBackground(null);
+    sh.getRange(1,1,1,outHeaders.length).setValues([outHeaders]).setFontWeight('bold').setBackground('#dcece5');
+    if(rows.length){
+      sh.getRange(2,1,rows.length,outHeaders.length).setValues(rows);
+      sh.getRange(2,13,rows.length,3).setBackgrounds(rows.map(r=>Array(3).fill(r[12]==='有效'?'#e3f3e8':r[12]==='已取消'?'#eeeeee':'#fce5cd')));
+    }
+    sh.setFrozenRows(1);sh.setColumnWidth(15,380);ss.setActiveSheet(sh);
+    count=rows.length;groupCount=new Set(selected.map(groupKey)).size;
+  }finally{lock.releaseLock();}
+  ui.alert('歷史診斷完成','共 '+count+' 筆、'+groupCount+' 組成全紀錄。已整理至「個人進階班歷史診斷」。本功能依現存資料及現行規則判讀，無法還原舊版未寫入的日期。',ui.ButtonSet.OK);
 }
