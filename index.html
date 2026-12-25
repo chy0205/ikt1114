@@ -699,6 +699,14 @@ el('reviewSend').addEventListener('click',async()=>{
         '的紀錄，共'+credited+'堂有效課程；這次新增'+added.length+'筆。'+
         (qualified===1?'已達標，計入這位成全者的達標班員1人。':'尚未達標，累積'+total+'堂才計1人。')+
         (added.length?'請保存下方新回報的查詢憑證。':'沒有新增紀錄，原有憑證不變。');
+      if(Array.isArray(data.details)){
+        const lines=data.details.map(d=>'第'+d.position+'筆｜'+d.eventDate+'｜'+d.reason);
+        status.textContent+='\n本次填寫 '+data.details.length+' 筆，新增 '+added.length+' 筆，未新增 '+(data.details.length-added.length)+' 筆。\n'+lines.join('\n');
+        if(data.batchId)status.textContent+='\n判讀批次編號：'+data.batchId;
+        if(data.auditSaved===false)status.textContent+='\n判讀紀錄未能保存，請截圖提供管理員；已新增回報請勿重送。';
+      }else{
+        status.textContent+='\n目前後端尚未提供逐筆判讀明細，請管理員確認部署版本。';
+      }
       closeReportReview_();clearNextReportDetails_();return;
     }
     status.textContent='第 '+(successfulCount+1)+' 筆回報成功！回報編號：'+data.id+
