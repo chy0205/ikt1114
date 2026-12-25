@@ -150,7 +150,7 @@ function migrateReportSheets() {
   });
 }
 // 只輸出不含權限資訊的部署識別，用於核對「網站實際連到哪一版」。
-const API_BUILD='personal-class-partial-lesson-submit-20261224-v23';
+const API_BUILD='personal-class-report-details-20261225-v24';
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'options') return json_(getOptions_());
@@ -893,9 +893,23 @@ function submitPersonalClassBatch_(p){
         g.level===String(p.classType).trim());
     const effectiveSessions=credit?credit.creditedSessions:0;
     const qualifiedPeople=effectiveSessions>=count?1:0;
-    if(!missing.length)return {ok:true,group:true,alreadyComplete:true,
+    const batchId=Utilities.getUuid();
+    const details=dates.map((raw,i)=>{
+      const day=personalClassDateKey_(raw),prior=oldDates.has(day);
+      const related=allStudentEntries.filter(e=>personalClassDateKey_(e.obj.eventDate)===day);
+      const cross=prior?false:!!preclaimedDates[day];
+      const excess=!prior&&!cross&&newDateCounts[day]>4;
+      return {position:i+1,eventDate:day,added:!prior,
+        reason:prior?'相同日期已有回報，本次未新增':cross?'已新增，但該日期由其他成全者優先認列':excess?'已新增，同日超過四堂，最多認列四堂，待管理員核對':'已新增',
+        related:related.map(e=>({id:e.id,mentor:String(e.obj.mentor),submittedAt:personalClassAuditTime_(e.submittedAt)}))};
+    });
+    const publicDetails=details.map(d=>({position:d.position,eventDate:d.eventDate,added:d.added,reason:d.reason}));
+    if(!missing.length){
+      const auditSaved=savePersonalClassBatchAudit_(batchId,now,p,details,[],effectiveSessions);
+      return {ok:true,group:true,alreadyComplete:true,batchId,details:publicDetails,auditSaved,
       existingSessions,addedSessions:[],effectiveSessions,requiredSessions:count,
       qualifiedPeople,qualifiedLevel:String(p.classType),receipts:[]};
+    }
     const when=now,dest=reportSheet_('personalClass',reportYear_(when));
     const prepared=[],photoFolder=photosFolder_();
     for(const i of missing){
@@ -918,7 +932,8 @@ function submitPersonalClassBatch_(p){
     try{markPersonalClassDateReview_(dest,last+1,prepared.map(o=>o.date),datesForScore);
       markPersonalClassPreclaimedDays_(dest,last+1,prepared,preclaimedDates);}
     catch(e){Logger.log('進階班日期標色待補：'+String(e.message||e));}
-    return {ok:true,group:true,qualifiedPeople,qualifiedLevel:String(p.classType),
+    const auditSaved=savePersonalClassBatchAudit_(batchId,now,p,details,prepared,effectiveSessions);
+    return {ok:true,group:true,batchId,details:publicDetails,auditSaved,qualifiedPeople,qualifiedLevel:String(p.classType),
       existingSessions,addedSessions:prepared.map(o=>o.session),effectiveSessions,requiredSessions:count,
       receipts:prepared.map(o=>({id:o.id,lookupPassword:o.pass.password,session:o.session,eventDate:o.date}))};
   }finally{
@@ -971,6 +986,8 @@ function managementSheet_(name,headers){
     const got=sh.getRange(1,1,1,headers.length).getDisplayValues()[0];
     if(headers.some((h,i)=>h!==got[i]))throw new Error(name+' 欄位結構不符，停止操作');
   }
+  const timeColumns={'回報索引':[7,8],'修改申請':[10,11],'操作紀錄':[1],'個人進階班回報判讀紀錄':[1]};
+  (timeColumns[name]||[]).forEach(c=>sh.getRange(2,c,sh.getMaxRows()-1,1).setNumberFormat('yyyy/MM/dd HH:mm:ss'));
   return sh;
 }
 function indexSheet_(){return managementSheet_('回報索引',INDEX_HEADERS);}
@@ -1014,7 +1031,8 @@ function reportSheet_(type,year){
   const ss=sheet_(),name=yearlyReportName_(type,year||reportYear_());
   let sh=ss.getSheetByName(name);
   if(!sh)sh=ss.insertSheet(name);
-  ensureSchema_(sh,type);return sh;
+  ensureSchema_(sh,type);
+  sh.getRange(2,2,sh.getMaxRows()-1,1).setNumberFormat('yyyy/MM/dd HH:mm:ss');return sh;
 }
 function findReport_(type,id){
   let answer=null;
@@ -1638,6 +1656,7 @@ function adminSearchPersonalClassHistory(){
 function onOpen(e){
   SpreadsheetApp.getUi().createMenu('管理員工具')
     .addItem('查詢回報編號…','adminLookupSelected')
+    .addItem('修正回報與審核時間顯示…','adminFormatReportTimes')
     .addItem('依姓名查個人進階班歷史堂次…','adminSearchPersonalClassHistory')
     .addItem('重設回報查詢密碼…','resetLookupPasswordSelected')
     .addSeparator()
@@ -1687,7 +1706,7 @@ function adminPendingRequests_(){
       requestId:String(row[0]),reportId:String(row[1]),
       type:String(row[2]),version:Number(row[3]),
       reason:String(row[6]),submittedAt:row[9] instanceof Date
-        ?Utilities.formatDate(row[9],'Asia/Taipei','yyyy/MM/dd HH:mm')
+        ?Utilities.formatDate(row[9],'Asia/Taipei','yyyy/MM/dd HH:mm:ss')
         :String(row[9])
     }));
 }
@@ -2387,9 +2406,9 @@ function regionalRequests_(payload){
       changeType:String(row[2]),reason:String(row[6]),
       status:String(row[8]),
       submittedAt:row[9] instanceof Date
-        ?Utilities.formatDate(row[9],'Asia/Taipei','yyyy/MM/dd HH:mm'):String(row[9]),
+        ?Utilities.formatDate(row[9],'Asia/Taipei','yyyy/MM/dd HH:mm:ss'):String(row[9]),
       handledAt:row[10] instanceof Date
-        ?Utilities.formatDate(row[10],'Asia/Taipei','yyyy/MM/dd HH:mm'):String(row[10]||''),
+        ?Utilities.formatDate(row[10],'Asia/Taipei','yyyy/MM/dd HH:mm:ss'):String(row[10]||''),
       reviewNote:String(row[12]||'')
     })).reverse();
   return {ok:true,requests:matched.slice(0,200),total:matched.length,truncated:matched.length>200};
@@ -3819,7 +3838,7 @@ function adminBatchReviewList(){
   const idx=adminBatchIndexMap_(),sh=changeSheet_();
   const rows=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,CHANGE_HEADERS.length).getValues():[];
   const items=rows.filter(r=>String(r[8])==='待審核').map(r=>{
-    const base={id:String(r[0]),reportId:String(r[1]),action:String(r[2]),reason:String(r[6]||''),submitted:r[9] instanceof Date?Utilities.formatDate(r[9],'Asia/Taipei','yyyy/MM/dd HH:mm'):String(r[9]),fingerprint:adminBatchRequestFingerprint_(r)};
+    const base={id:String(r[0]),reportId:String(r[1]),action:String(r[2]),reason:String(r[6]||''),submitted:r[9] instanceof Date?Utilities.formatDate(r[9],'Asia/Taipei','yyyy/MM/dd HH:mm:ss'):String(r[9]),fingerprint:adminBatchRequestFingerprint_(r)};
     try{
       const i=idx[base.reportId],type=i&&i.type;
       if(!i||!TYPES[type])throw new Error('找不到有效的原始索引');
@@ -4151,4 +4170,37 @@ function adminBatchConnectionCheck(){
   const ss=sheet_();
   if(!ss||ss.getId()!==CONFIG.SPREADSHEET_ID)throw new Error('回報試算表無法存取');
   return {ok:true,types:Object.keys(TYPES).map(k=>({key:k,label:TYPES[k].sheet}))};
+}
+
+ 
+// 僅供管理員查核，公開 API 不回傳其他成全者姓名、編號或時間。
+function personalClassAuditTime_(v){
+  return v instanceof Date?Utilities.formatDate(v,'Asia/Taipei','yyyy/MM/dd HH:mm:ss'):String(v||'');
+}
+function savePersonalClassBatchAudit_(batchId,when,p,details,prepared,effective){
+  try{
+    const sh=managementSheet_('個人進階班回報判讀紀錄',['回報時間','批次編號','國別','單位','區域','班別','成全者','班員','填寫順序','上課日期','新增狀態','判讀原因','新回報編號','相關原回報紀錄','累積有效堂數']);
+    let j=0;
+    const rows=details.map(d=>[when,batchId,safeText_(p.country),safeText_(p.unit),safeText_(p.district),safeText_(p.classType),safeText_(p.mentor),safeText_(p.student),d.position,d.eventDate,d.added?'已新增':'未新增',d.reason,d.added?prepared[j++].id:'',JSON.stringify(d.related),effective]);
+    const start=sh.getLastRow()+1;
+    if(sh.getMaxRows()<start+rows.length-1)sh.insertRowsAfter(sh.getMaxRows(),start+rows.length-1-sh.getMaxRows());
+    sh.getRange(start,1,rows.length,rows[0].length).setValues(rows);
+    return true;
+  }catch(err){Logger.log('判讀紀錄寫入失敗 '+batchId+'：'+String(err.message||err));return false;}
+}
+function adminFormatReportTimes(){
+  requireAdmin_();
+  const ss=sheet_(),lock=LockService.getScriptLock();lock.waitLock(30000);
+  let n=0;
+  try{
+    Object.keys(TYPES).forEach(type=>reportSheets_(type).forEach(sh=>{
+      ensureSchema_(sh,type);
+      sh.getRange(2,2,sh.getMaxRows()-1,1).setNumberFormat('yyyy/MM/dd HH:mm:ss');n++;
+    }));
+    const cols={'回報索引':[7,8],'修改申請':[10,11],'操作紀錄':[1],'個人進階班回報判讀紀錄':[1]};
+    Object.keys(cols).forEach(name=>{const sh=ss.getSheetByName(name);if(!sh)return;
+      cols[name].forEach(c=>sh.getRange(2,c,sh.getMaxRows()-1,1).setNumberFormat('yyyy/MM/dd HH:mm:ss'));n++;
+    });
+  }finally{lock.releaseLock();}
+  SpreadsheetApp.getUi().alert('已調整 '+n+' 張工作表的時間顯示格式。未修改原始值。試算表時區：'+ss.getSpreadsheetTimeZone());
 }
