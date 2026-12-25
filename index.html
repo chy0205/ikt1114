@@ -193,7 +193,7 @@ function reportFields_(type){
     :TYPES[type]||[];
 }
 function isPersonalClassDate_(key){return /^classDate(?:[1-9]|10)$/.test(key);}
-const TEMPLE_NAME_PLACEHOLDER='請不要打 佛堂 堂 公堂 只需打名字';
+const TEMPLE_NAME_PLACEHOLDER='請不要打"佛堂、堂、公堂"，只需打名字EX:OO公堂只需打OO兩個字';
 const TYPE_LABELS={personal:{eventDate:'辦道日期',count:'此次渡眾人數',files:'上傳求道卡'},family:{temple:'佛堂名稱',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},public:{temple:'公堂名稱',eventDate:'辦道日期',count:'渡眾人數',files:'上傳辦道簿照片（選填）'},personalClass:{eventDate:'上課日期',files:'上傳上課出席表'},publicClass:{temple:'公堂名稱',session:'已完成堂次',count:'累計已達標班員人數',files:'上傳上課出席表'},temple:{eventDate:'正式安堂日期',files:'上傳安堂當天照片（佛堂須入鏡）'},cleanTemple:{temple:'佛堂名稱',lunarMonth:'農曆年月',lunarDay:'農曆回報日',eventDate:'實際整理日期',files:'上傳整理後佛堂周圍的照片'}};
 const TYPE_HELP={personal:'每次個人渡眾回報都需要附上求道卡。',family:'獲獎結算時，需提供辦道簿供核實；可先選擇上傳照片。',public:'公堂渡眾需填寫姓名與區域；辦道簿可先上傳，結算時仍須核實。',personalClass:'每次最少回報1堂：禮行最多6堂、義理最多8堂、仁德最多10堂。只填這次上課的日期，再依日期順序選擇相同張數照片；空白日期不需填寫。',publicClass:'請先選擇已完成堂次，再填寫同一公堂、同一班別截至該堂次累計已達標的班員人數（不是本次新增人數）。禮行滿6堂、義理滿8堂、仁德滿10堂，且累計達10人，才可領獎；相同人數不要重複加總。請上傳進階班出席表。',temple:'必須已正式完成安堂，並上傳佛堂入鏡的當天照片。',cleanTemple:'同一佛堂在同一農曆月份回報兩次即可，不限定初一或十五。兩筆須有不同的實際整理日期，並上傳整理照片。'};
 const LABEL = {country:'國家',unit:'單位',district:'區域',reporterName:'回報人姓名',guide:'引師姓名',
